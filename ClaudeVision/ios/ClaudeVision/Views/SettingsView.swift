@@ -39,6 +39,9 @@ struct SettingsView: View {
 
                 // -- Meta Ray-Ban Glasses --
                 rayBanSection
+
+                // -- Experiments (all off by default) --
+                betaSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Settings")
@@ -669,6 +672,65 @@ struct SettingsView: View {
             Text("Premium voices sound best. To add more: iPhone Settings → Accessibility → Spoken Content → Voices → English, then download a Premium voice. The backup voice is used if the main one gets removed.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: - Beta Section
+
+    private var betaStatusLines: [String] {
+        var lines: [String] = []
+        if #available(iOS 26.0, *) {
+            lines.append("On-device model: \(LocalAnswerer.unavailableReason())")
+        } else {
+            lines.append("Needs iOS 26 or newer for on-device speech and answers.")
+        }
+        return lines
+    }
+
+    private var betaSection: some View {
+        Section {
+            Toggle(isOn: $config.beta.enabled) {
+                HStack(spacing: 14) {
+                    settingIcon("flask.fill", color: .purple)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable beta features")
+                        Text("Master switch. Off = the app works exactly as before.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if config.beta.enabled {
+                betaToggle("On-device speech recognition", "Apple's newer SpeechAnalyzer instead of the classic recognizer. Falls back automatically if it can't run.", "waveform", $config.beta.onDeviceSTT)
+                betaToggle("Quick send", "After a finished sentence, send after a short pause (about 1 s) instead of the full pause setting.", "bolt.fill", $config.beta.quickSend)
+                betaToggle("Quick answers on the phone", "Greetings, thanks, time/date and simple facts are answered instantly on the phone. Anything else still goes to Claude.", "iphone.gen3", $config.beta.quickAnswers)
+                betaToggle("Fast brain (Haiku)", "Runs the glasses session on Claude Haiku: quicker replies, less depth. Switch off to return to the normal model.", "hare.fill", $config.beta.fastModel)
+
+                Button(role: .destructive) {
+                    config.beta.allOff()
+                } label: {
+                    Text("Turn all beta features off")
+                }
+            }
+        } header: {
+            Text("Beta")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Experiments to try. Each has its own switch, and the base setup keeps working if any of them misbehave.")
+                if config.beta.enabled { ForEach(betaStatusLines, id: \.self) { Text($0) } }
+            }
+        }
+    }
+
+    private func betaToggle(_ title: String, _ detail: String, _ icon: String, _ binding: Binding<Bool>) -> some View {
+        Toggle(isOn: binding) {
+            HStack(spacing: 14) {
+                settingIcon(icon, color: .purple)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 

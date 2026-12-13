@@ -32,6 +32,7 @@ class SessionViewModel: ObservableObject {
             speechManager.setVoice(config.elevenLabsVoiceId)
             speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.homeAssistantVoice)
             speechManager.configureAppleVoices(primary: config.appleVoiceId, backup: config.appleBackupVoiceId)
+            applyBetaFeatures()
             applyFilmingMode()
             config.save()
         }
@@ -80,6 +81,7 @@ class SessionViewModel: ObservableObject {
         )
         speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.homeAssistantVoice)
         speechManager.configureAppleVoices(primary: config.appleVoiceId, backup: config.appleBackupVoiceId)
+        applyBetaFeatures()
 
         // Forward Ray-Ban frames for SwiftUI reactivity
         rayBanManager.$latestImage
@@ -103,7 +105,11 @@ class SessionViewModel: ObservableObject {
         // Forward bridge connection state
         bridge.$isConnected
             .receive(on: RunLoop.main)
-            .assign(to: &$isConnected)
+            .sink { [weak self] connected in
+                self?.isConnected = connected
+                if connected { self?.lastSentFastModel = nil; self?.syncBetaModel() }
+            }
+            .store(in: &cancellables)
 
         bridge.$mode
             .receive(on: RunLoop.main)
@@ -115,6 +121,51 @@ class SessionViewModel: ObservableObject {
             print("[App] Starting frame source at launch: \(self?.activeFrameSource.rawValue ?? "?")")
             self?.startActiveFrameSource()
         }
+    }
+
+    // MARK: - Beta features
+
+    private var lastSentFastModel: Bool?
+
+    /// Push the Beta switches to the parts that use them. Everything off = original behaviour.
+    func applyBetaFeatures() {
+        let b = config.beta
+        if b.anyOn { print("[Beta] active: speech=\(b.useOnDeviceSTT) quickSend=\(b.useQuickSend) quickAnswers=\(b.useQuickAnswers) fastModel=\(b.useFastModel)") }
+        speechManager.betaOnDeviceSTT = config.beta.useOnDeviceSTT
+        speechManager.betaQuickSend = config.beta.useQuickSend
+        if config.beta.useQuickAnswers, #available(iOS 26.0, *) { LocalAnswerer.prewarm() }
+        syncBetaModel()
+    }
+
+    /// Tell the Mac which model the glasses session should use. Only when it changed (and, once
+    /// connected, again after a reconnect since the Mac may have restarted the session).
+    func syncBetaModel(force: Bool = false) {
+        let wantFast = config.beta.useFastModel
+        guard isConnected || force else { return }
+        guard force || lastSentFastModel != wantFast else { return }
+        // Never touch the Mac's model if the beta was never used.
+        if lastSentFastModel == nil && !wantFast && !force { lastSentFastModel = false; return }
+        lastSentFastModel = wantFast
+        Task { [bridge] in
+            let status = await bridge.setSessionModel(fast: wantFast)
+            print("[Beta] Session model → \(wantFast ? "fast (Haiku)" : "normal"): \(status)")
+            if status != "ok" { await MainActor.run { self.lastSentFastModel = nil } }
+        }
+    }
+
+    /// BETA quick answers: reply on the phone when the request is simple. nil = send to Claude.
+    private func betaQuickAnswer(_ text: String) async -> String? {
+        guard config.beta.useQuickAnswers else { return nil }
+        let started = Date()
+        if #available(iOS 26.0, *) {
+            guard let reply = await LocalAnswerer.answer(text) else {
+                print("[Beta] Quick answers: passing to Claude (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+                return nil
+            }
+            print("[Beta] Quick answer on-device in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+            return reply
+        }
+        return ClockAnswer.answer(text)
     }
 
     // MARK: - Bridge Callbacks
@@ -647,6 +698,18 @@ class SessionViewModel: ObservableObject {
                 isProcessing = false
                 return
             }
+        }
+
+        // BETA: simple requests answered on the phone (never when the camera is wanted).
+        if !wantsLook, let reply = await betaQuickAnswer(text) {
+            transcript.append(TranscriptMessage(role: .assistant, text: reply))
+            bridge.logLocalExchange(heard: text, said: reply, via: "on-device (beta)")
+            lastReplyAsked = reply.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+            state = .speaking
+            speechManager.speak(reply)
+            observeSpeechCompletion()
+            isProcessing = false
+            return
         }
 
         // Vision modes were removed; the session's own instructions cover behavior.

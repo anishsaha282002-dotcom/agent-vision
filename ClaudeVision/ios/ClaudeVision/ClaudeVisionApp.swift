@@ -1,12 +1,17 @@
 import SwiftUI
 import MWDATCore
 
+/// False when the Meta SDK couldn't be configured (e.g. the iOS Simulator). The glasses code then
+/// stays idle instead of crashing, so the rest of the app can still be run and tested.
+enum DATSDK { static var ready = false }
+
 @main
 struct ClaudeVisionApp: App {
     init() {
         print("[App] ==== launch iOS \(UIDevice.current.systemVersion) \(UIDevice.current.model) ====")
         do {
             try Wearables.configure()
+            DATSDK.ready = true
             print("[App] DAT SDK configured")
         } catch {
             print("[App] DAT SDK configuration failed: \(error)")

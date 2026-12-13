@@ -98,6 +98,8 @@ function activity(): Database | null {
 }
 // A Siri/Shortcuts request waiting for Claude's reply (POST /ask). Only one at a time; the reply
 // goes back to the HTTP caller and is NOT broadcast to the glasses app.
+/** BETA: which model the app last asked the session to use ('normal' | 'fast'). Resets with the server. */
+let betaModel = 'normal'
 let askWaiter: { id: string; resolve: (text: string) => void; timer: ReturnType<typeof setTimeout> } | null = null
 let lastDeliveredId = ''
 // The last message heard from the glasses, waiting for Claude's reply.
@@ -706,6 +708,33 @@ Bun.serve({
         } catch {
           return Response.json({ error: 'timeout: Ava did not answer in time' }, { status: 504 })
         }
+      })()
+    }
+
+    // ── BETA: switch the glasses session's model (app's Settings → Beta → Fast brain) ──
+    // Types "/model <alias>" into the tmux session that run-mac.sh created. Only two fixed
+    // aliases are accepted, so nothing from the request is ever put on the command line.
+    if (url.pathname === '/beta/model' && req.method === 'POST') {
+      return (async () => {
+        if (!checkAuth(req)) return unauthorized()
+        const body = await req.json().catch(() => ({})) as { model?: string; dry?: boolean }
+        const aliases: Record<string, string> = { fast: 'haiku', normal: 'default' }
+        const want = String(body.model ?? '')
+        const alias = aliases[want]
+        if (!alias) return Response.json({ error: "model must be 'fast' or 'normal'" }, { status: 400 })
+        if (want === betaModel) return Response.json({ ok: true, model: betaModel, changed: false })
+        if (body.dry) return Response.json({ ok: true, model: betaModel, wouldType: `/model ${alias}`, dry: true })
+        const tmux = ['/opt/homebrew/bin/tmux', '/usr/local/bin/tmux', '/usr/bin/tmux'].find(p => existsSync(p))
+        if (!tmux) return Response.json({ error: 'tmux not found: the session is not started by run-mac.sh' }, { status: 501 })
+        const has = Bun.spawnSync([tmux, '-L', 'visionclaude', 'has-session', '-t', 'visionclaude'])
+        if (has.exitCode !== 0) return Response.json({ error: 'no tmux session "visionclaude"' }, { status: 409 })
+        const typed = Bun.spawnSync([tmux, '-L', 'visionclaude', 'send-keys', '-t', 'visionclaude', '-l', `/model ${alias}`])
+        await new Promise(r => setTimeout(r, 400))
+        const sent = Bun.spawnSync([tmux, '-L', 'visionclaude', 'send-keys', '-t', 'visionclaude', 'Enter'])
+        if (typed.exitCode !== 0 || sent.exitCode !== 0) return Response.json({ error: 'tmux send-keys failed' }, { status: 500 })
+        betaModel = want
+        console.error(`[beta] model -> ${alias}`)
+        return Response.json({ ok: true, model: betaModel, changed: true })
       })()
     }
 

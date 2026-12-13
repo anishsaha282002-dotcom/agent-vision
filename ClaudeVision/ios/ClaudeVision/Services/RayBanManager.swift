@@ -81,6 +81,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     // MARK: - Registration (MUST complete before streaming)
 
     func startMonitoringRegistration() {
+        guard DATSDK.ready else { print("[RayBan] Meta SDK not configured; glasses disabled"); return }
         let wearables = Wearables.shared
         registrationTask = Task { @MainActor in
             for await state in wearables.registrationStateStream() {
@@ -129,6 +130,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     /// force: open Meta AI again even when already registered (wakes the glasses link and re-approves).
     func register(force: Bool = false) async {
+        guard DATSDK.ready else { print("[RayBan] Meta SDK not configured; glasses disabled"); return }
         guard !isRegistered || force else {
             print("[RayBan] Already registered")
             return
@@ -167,6 +169,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     // MARK: - FrameSource Implementation
 
     func start() throws {
+        guard DATSDK.ready else { print("[RayBan] Meta SDK not configured; glasses disabled"); return }
         guard !isRunning, deviceSelector == nil else { return }
 
         let wearables = Wearables.shared

@@ -153,6 +153,13 @@ class SpeechManager: NSObject, ObservableObject {
     private var appleVoiceId: String = ""
     private var appleBackupVoiceId: String = ""
 
+    // BETA switches (Settings → Beta). Both off = the original behaviour.
+    var betaOnDeviceSTT = false
+    var betaQuickSend = false
+    /// The SpeechAnalyzer session (iOS 26+), type-erased because the class needs a newer OS.
+    private var analyzerSession: AnyObject?
+    private var analyzerFailedOnce = false
+
     /// Words to bias recognition toward (the wake word).
     var contextualStrings: [String] = []
 
@@ -236,6 +243,7 @@ class SpeechManager: NSObject, ObservableObject {
     }
 
     private func beginRecognition() {
+        if betaOnDeviceSTT, !analyzerFailedOnce, #available(iOS 26.0, *), beginAnalyzerRecognition() { return }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
@@ -301,6 +309,7 @@ class SpeechManager: NSObject, ObservableObject {
         }
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: recordingFormat) { [weak self] buffer, _ in
             self?.recognitionRequest?.append(buffer)
+            if #available(iOS 26.0, *) { (self?.analyzerSession as? AnalyzerRecognizer)?.feed(buffer) }
         }
         audioEngine.prepare()
         try audioEngine.start()
@@ -357,7 +366,52 @@ class SpeechManager: NSObject, ObservableObject {
         stopMic()
     }
 
+    /// BETA: run this request on the on-device SpeechAnalyzer. Returns false (and the classic
+    /// recognizer is used) when it can't run here. The mic tap feeds it; see startMic().
+    @available(iOS 26.0, *)
+    private func beginAnalyzerRecognition() -> Bool {
+        let session = AnalyzerRecognizer()
+        analyzerSession = session
+        let carriedText = carried
+        session.onText = { [weak self, weak session] heard in
+            Task { @MainActor in
+                guard let self, let session, self.analyzerSession === session else { return }
+                if self.transcribedText.isEmpty && !heard.isEmpty { print("[Beta] Hearing: \"\(heard.prefix(40))\"") }
+                self.transcribedText = [carriedText, heard].filter { !$0.isEmpty }.joined(separator: " ")
+                if !heard.isEmpty { self.resetSilenceTimer() }
+            }
+        }
+        session.onFailure = { [weak self, weak session] message in
+            Task { @MainActor in
+                guard let self, let session, self.analyzerSession === session else { return }
+                print("[Beta] SpeechAnalyzer failed (\(message)); using the classic recognizer")
+                self.analyzerFailedOnce = true
+                self.analyzerSession = nil
+                self.carried = self.transcribedText
+                self.beginRecognition()
+            }
+        }
+        let strings = contextualStrings
+        Task { [weak self] in
+            do {
+                guard await AnalyzerRecognizer.isSupported() else { throw NSError(domain: "Beta", code: 1, userInfo: [NSLocalizedDescriptionKey: "on-device transcriber not supported here"]) }
+                try await session.start(contextualStrings: strings)
+            } catch {
+                await MainActor.run {
+                    guard let self, self.analyzerSession === session else { return }
+                    print("[Beta] SpeechAnalyzer unavailable (\(error.localizedDescription)); using the classic recognizer")
+                    self.analyzerFailedOnce = true
+                    self.analyzerSession = nil
+                    self.beginRecognition()
+                }
+            }
+        }
+        return true
+    }
+
     private func endRecognition() {
+        if #available(iOS 26.0, *), let a = analyzerSession as? AnalyzerRecognizer { a.stop() }
+        analyzerSession = nil
         recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
@@ -366,7 +420,12 @@ class SpeechManager: NSObject, ObservableObject {
 
     private func resetSilenceTimer() {
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: pauseThreshold, repeats: false) { [weak self] _ in
+        // BETA quick send: a sentence that already ends in . ? or ! is sent after a short pause.
+        var wait = pauseThreshold
+        if betaQuickSend, let last = transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).last, ".?!".contains(last) {
+            wait = min(pauseThreshold, BetaFeatures.quickSendPause)
+        }
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.handleSpeechPause() }
         }
     }

@@ -32,6 +32,8 @@ struct ClaudeConfig: Codable {
     /// The backup is used when the main voice is no longer installed.
     var appleVoiceId: String = "com.apple.voice.premium.en-US.Ava"
     var appleBackupVoiceId: String = "com.apple.voice.enhanced.en-US.Ava"
+    /// Experiments (Settings → Beta). All off by default.
+    var beta = BetaFeatures()
 
     /// Host with whitespace, any scheme, path, or ":port" stripped, so a pasted
     /// "http://192.168.1.20:18790/" can't crash URL building.
@@ -186,7 +188,7 @@ extension ClaudeConfig {
         case gatewayHost, gatewayPort, videoFrameInterval, videoJPEGQuality, speechPauseThreshold
         case elevenLabsAPIKey, elevenLabsVoiceId, channelToken, awayHost
         case homeAssistantURL, homeAssistantFirst, filmingMode, homeAssistantVoice, listenMode, wakeWord
-        case appleVoiceId, appleBackupVoiceId
+        case appleVoiceId, appleBackupVoiceId, beta
     }
 
     func encode(to encoder: Encoder) throws {
@@ -206,6 +208,7 @@ extension ClaudeConfig {
         try c.encode(wakeWord, forKey: .wakeWord)
         try c.encode(appleVoiceId, forKey: .appleVoiceId)
         try c.encode(appleBackupVoiceId, forKey: .appleBackupVoiceId)
+        try c.encode(beta, forKey: .beta)
     }
 }
 
@@ -234,5 +237,6 @@ extension ClaudeConfig {
         wakeWord = try c.decodeIfPresent(String.self, forKey: .wakeWord) ?? wakeWord
         appleVoiceId = try c.decodeIfPresent(String.self, forKey: .appleVoiceId) ?? appleVoiceId
         appleBackupVoiceId = try c.decodeIfPresent(String.self, forKey: .appleBackupVoiceId) ?? appleBackupVoiceId
+        beta = try c.decodeIfPresent(BetaFeatures.self, forKey: .beta) ?? beta
     }
 }
