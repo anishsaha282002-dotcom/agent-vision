@@ -34,6 +34,9 @@ struct SettingsView: View {
                 // -- Voice & Speech --
                 voiceSection
 
+                // -- ElevenLabs (optional: paste a key to speak with an ElevenLabs voice instead of the Apple voices) --
+                elevenLabsSection
+
                 // -- Meta Ray-Ban Glasses --
                 rayBanSection
             }
