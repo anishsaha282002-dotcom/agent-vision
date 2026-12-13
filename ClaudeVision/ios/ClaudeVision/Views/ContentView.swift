@@ -151,7 +151,7 @@ struct ContentView: View {
                 RayBanVideoView(rayBanManager: viewModel.rayBanManager)
 
                 if viewModel.rayBanFrame == nil {
-                    Color.black
+                    AmbientBackdrop()
                     // The glasses status now lives in the header at the top (like a chat avatar).
                     if viewModel.frameSourceStatus.isConnected && viewModel.glassesCameraOn {
                         VStack(spacing: 10) {
@@ -178,9 +178,11 @@ struct ContentView: View {
     // MARK: - Top Bar
 
     private var topBar: some View {
-        VStack(spacing: 8) {
-            chatHeader
-            statusRow
+        GlassGroup(spacing: 10) {
+            VStack(spacing: 8) {
+                chatHeader
+                statusRow
+            }
         }
     }
 
@@ -188,13 +190,10 @@ struct ContentView: View {
     private var chatHeader: some View {
         HStack(spacing: 12) {
             ZStack(alignment: .bottomTrailing) {
-                Circle()
-                    .fill(.black.opacity(0.55))
-                    .overlay(Circle().stroke(Color.anthropicOrange.opacity(0.7), lineWidth: 1.5))
-                    .frame(width: 48, height: 48)
                 AdventurerGlassesIcon(color: .anthropicOrange)
                     .frame(width: 30)
                     .frame(width: 48, height: 48)
+                    .liquidGlass(Circle(), tint: Color.black.opacity(0.25))
                 Circle()
                     .fill(viewModel.isConnected && viewModel.frameSourceStatus.isConnected ? Color.green : Color.red)
                     .frame(width: 12, height: 12)
@@ -220,9 +219,10 @@ struct ContentView: View {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .frame(width: 40, height: 40)
+                    .liquidGlass(Circle(), interactive: true)
             }
+            .buttonStyle(.plain)
         }
     }
 
@@ -262,7 +262,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
+            .liquidGlassCapsule(tint: viewModel.isConnected ? Color.green.opacity(0.18) : Color.red.opacity(0.22))
 
             // State pill (hidden while just waiting for the wake word)
             if viewModel.state != .standby {
@@ -278,7 +278,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
+            .liquidGlassCapsule(tint: stateColor.opacity(0.22))
             }
 
             if viewModel.isProcessing {
@@ -308,7 +308,7 @@ struct ContentView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), tint: Color.anthropicOrange.opacity(0.22))
     }
 
     // MARK: - QR/Barcode Toast
@@ -355,14 +355,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(.green.opacity(0.3), lineWidth: 1)
-                )
-        )
+        .liquidGlass(RoundedRectangle(cornerRadius: 18, style: .continuous), tint: Color.green.opacity(0.22))
     }
 
     // MARK: - Error Banner
@@ -392,7 +385,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .liquidGlass(RoundedRectangle(cornerRadius: 18, style: .continuous), tint: Color.red.opacity(0.55))
     }
 
     // MARK: - Text Input Bar
@@ -419,7 +412,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
+            .liquidGlassCapsule(interactive: true)
         }
         .animation(.easeInOut(duration: 0.15), value: textInput.isEmpty)
     }
@@ -456,10 +449,10 @@ struct ContentView: View {
                     }
 
                     // Main button
-                    Circle()
-                        .fill(micButtonGradient)
+                    Color.clear
                         .frame(width: 72, height: 72)
-                        .shadow(color: micButtonColor.opacity(0.4), radius: 12, y: 4)
+                        .liquidGlass(Circle(), tint: micButtonColor.opacity(0.75), interactive: true)
+                        .shadow(color: micButtonColor.opacity(0.35), radius: 12, y: 4)
 
                     if viewModel.isProcessing {
                         ProgressView()
@@ -473,6 +466,7 @@ struct ContentView: View {
                     }
                 }
             }
+            .buttonStyle(.plain)
             .frame(maxWidth: .infinity)
 
             Color.clear.frame(maxWidth: .infinity, maxHeight: 1)

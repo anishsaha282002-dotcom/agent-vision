@@ -130,7 +130,7 @@ class SpeechManager: NSObject, ObservableObject {
     // STT state
     @Published var transcribedText: String = ""
     @Published var isListening: Bool = false
-    @Published var isSpeaking: Bool = false
+    @Published var isSpeaking: Bool = false { didSet { if oldValue != isSpeaking { updateBargeGate() } } }
 
     // STT
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -152,10 +152,28 @@ class SpeechManager: NSObject, ObservableObject {
     private let appleSynthesizer = AVSpeechSynthesizer()
     private var appleVoiceId: String = ""
     private var appleBackupVoiceId: String = ""
+    /// Apple utterances queued or playing.
+    private var appleActive = Set<ObjectIdentifier>()
 
     // BETA switches (Settings → Beta). Both off = the original behaviour.
     var betaOnDeviceSTT = false
     var betaQuickSend = false
+    var betaSmartPause = false
+    /// Interrupt-by-talking: echo cancellation on the mic and voice detection while Ava speaks.
+    var betaBargeIn = false {
+        didSet {
+            guard oldValue != betaBargeIn else { return }
+            updateBargeGate()
+            if micRunning { micRunning = false; try? startMic() }   // voice processing can only change with the engine stopped
+        }
+    }
+    /// Called when the user starts talking over a reply.
+    var onBargeIn: (() -> Void)?
+    private nonisolated(unsafe) var bargeActive = false
+    private let bargeLock = NSLock()
+    private nonisolated(unsafe) var bargeDetector = BargeInDetector()
+    private nonisolated(unsafe) var bargeRing: [AVAudioPCMBuffer] = []
+    private var preroll: [AVAudioPCMBuffer] = []
     /// The SpeechAnalyzer session (iOS 26+), type-erased because the class needs a newer OS.
     private var analyzerSession: AnyObject?
     private var analyzerFailedOnce = false
@@ -238,6 +256,14 @@ class SpeechManager: NSObject, ObservableObject {
         carried = ""
         if !micRunning || !audioEngine.isRunning { try startMic() }
         beginRecognition()
+        if !preroll.isEmpty {
+            // Audio from just before the interruption, so the start of the sentence isn't lost.
+            let heard = preroll; preroll = []
+            for b in heard {
+                recognitionRequest?.append(b)
+                if #available(iOS 26.0, *) { (analyzerSession as? AnalyzerRecognizer)?.feed(b) }
+            }
+        }
         isListening = true
         transcribedText = ""
     }
@@ -301,6 +327,11 @@ class SpeechManager: NSObject, ObservableObject {
         audioEngine.reset()
 
         let inputNode = audioEngine.inputNode
+        // Echo cancellation (needed so Ava's own voice isn't mistaken for you). Only changeable while stopped.
+        if inputNode.isVoiceProcessingEnabled != betaBargeIn {
+            do { try inputNode.setVoiceProcessingEnabled(betaBargeIn) }
+            catch { print("[Beta] Voice processing \(betaBargeIn ? "on" : "off") failed: \(error.localizedDescription)") }
+        }
         // The node's actual format follows the route (iPhone mic 48 kHz, glasses HFP 16 kHz).
         let recordingFormat = inputNode.outputFormat(forBus: 0)
         guard recordingFormat.channelCount > 0, recordingFormat.sampleRate > 0 else {
@@ -310,6 +341,7 @@ class SpeechManager: NSObject, ObservableObject {
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: recordingFormat) { [weak self] buffer, _ in
             self?.recognitionRequest?.append(buffer)
             if #available(iOS 26.0, *) { (self?.analyzerSession as? AnalyzerRecognizer)?.feed(buffer) }
+            self?.bargeCheck(buffer)
         }
         audioEngine.prepare()
         try audioEngine.start()
@@ -420,11 +452,10 @@ class SpeechManager: NSObject, ObservableObject {
 
     private func resetSilenceTimer() {
         silenceTimer?.invalidate()
-        // BETA quick send: a sentence that already ends in . ? or ! is sent after a short pause.
-        var wait = pauseThreshold
-        if betaQuickSend, let last = transcribedText.trimmingCharacters(in: .whitespacesAndNewlines).last, ".?!".contains(last) {
-            wait = min(pauseThreshold, BetaFeatures.quickSendPause)
-        }
+        // BETA quick send / smart pause: adapt the wait to how finished the sentence sounds.
+        let wait = (betaQuickSend || betaSmartPause)
+            ? PauseHeuristics.wait(for: transcribedText, base: pauseThreshold, quickSend: betaQuickSend, smartPause: betaSmartPause)
+            : pauseThreshold
         silenceTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.handleSpeechPause() }
         }
@@ -485,7 +516,50 @@ class SpeechManager: NSObject, ObservableObject {
         earconPlayer?.play()
     }
 
+    private func updateBargeGate() {
+        bargeLock.lock()
+        bargeActive = betaBargeIn && isSpeaking
+        bargeDetector.reset()
+        bargeRing.removeAll()
+        bargeLock.unlock()
+    }
+
+    private nonisolated static func rms(_ b: AVAudioPCMBuffer) -> Float {
+        guard let ch = b.floatChannelData?[0], b.frameLength > 0 else { return 0 }
+        var sum: Float = 0
+        for i in 0..<Int(b.frameLength) { sum += ch[i] * ch[i] }
+        return (sum / Float(b.frameLength)).squareRoot()
+    }
+
+    private nonisolated static func copy(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let src = b.floatChannelData,
+              let c = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: b.frameLength),
+              let dst = c.floatChannelData else { return nil }
+        c.frameLength = b.frameLength
+        for ch in 0..<Int(b.format.channelCount) { memcpy(dst[ch], src[ch], Int(b.frameLength) * MemoryLayout<Float>.size) }
+        return c
+    }
+
+    /// Runs on the audio thread for every mic buffer; cheap unless Ava is speaking with barge-in on.
+    private nonisolated func bargeCheck(_ buffer: AVAudioPCMBuffer) {
+        bargeLock.lock()
+        guard bargeActive else { bargeLock.unlock(); return }
+        if let c = Self.copy(buffer) { bargeRing.append(c); if bargeRing.count > 14 { bargeRing.removeFirst() } }
+        let fired = bargeDetector.feed(rms: Self.rms(buffer), seconds: Double(buffer.frameLength) / buffer.format.sampleRate)
+        var ring: [AVAudioPCMBuffer] = []
+        if fired { bargeActive = false; ring = bargeRing; bargeRing.removeAll() }
+        bargeLock.unlock()
+        guard fired else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            print("[Beta] Barge-in: you started talking over the reply")
+            self.preroll = ring
+            self.onBargeIn?()
+        }
+    }
+
     func stopSpeaking() {
+        appleActive.removeAll()
         stopStream()
         AudioDataPlayer.shared.stop()
         appleSynthesizer.stopSpeaking(at: .immediate)
@@ -598,6 +672,7 @@ class SpeechManager: NSObject, ObservableObject {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AppleVoices.resolve(primary: appleVoiceId, backup: appleBackupVoiceId)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        appleActive.insert(ObjectIdentifier(utterance))
         appleSynthesizer.speak(utterance)
     }
 
@@ -609,15 +684,25 @@ class SpeechManager: NSObject, ObservableObject {
 // MARK: - AVSpeechSynthesizerDelegate (Apple TTS fallback)
 
 extension SpeechManager: AVSpeechSynthesizerDelegate {
+    // Several utterances can be queued (a quick acknowledgement, then the full answer): speaking
+    // is over only when the last one is done. Late callbacks from utterances already stopped are ignored.
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
         Task { @MainActor in
-            self.isSpeaking = false
-            self.onSpeechFinished?()
+            guard self.appleActive.remove(id) != nil else { return }
+            if self.appleActive.isEmpty {
+                self.isSpeaking = false
+                self.onSpeechFinished?()
+            }
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.isSpeaking = false }
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor in
+            guard self.appleActive.remove(id) != nil else { return }
+            if self.appleActive.isEmpty { self.isSpeaking = false }
+        }
     }
 }
 

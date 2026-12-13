@@ -705,6 +705,13 @@ struct SettingsView: View {
                 betaToggle("Quick send", "After a finished sentence, send after a short pause (about 1 s) instead of the full pause setting.", "bolt.fill", $config.beta.quickSend)
                 betaToggle("Quick answers on the phone", "Greetings, thanks, time/date and simple facts are answered instantly on the phone. Anything else still goes to Claude.", "iphone.gen3", $config.beta.quickAnswers)
                 betaToggle("Fast brain (Haiku)", "Runs the glasses session on Claude Haiku: quicker replies, less depth. Switch off to return to the normal model.", "hare.fill", $config.beta.fastModel)
+                betaToggle("Smart pause", "Waits a little longer when a sentence is clearly unfinished (\"and…\", \"so…\", \"the…\") so you aren't cut off.", "ellipsis.bubble.fill", $config.beta.smartPause)
+                betaToggle("Brief spoken answers", "Asks Claude to keep spoken answers to one or two sentences, so replies start and finish sooner. Adds a short line to what's sent.", "text.badge.minus", $config.beta.briefAnswers)
+                betaToggle("Say \"one sec\" when Claude is slow", "If there's no reply after 5 seconds, Ava says a short filler so it never feels dead.", "hourglass", $config.beta.acknowledge)
+                betaToggle("Fast first reply", "Claude answers in two steps: a quick spoken acknowledgement, then the full answer. Adds a short line to what's sent.", "bubble.left.and.bubble.right.fill", $config.beta.fastFirstReply)
+                betaToggle("Interrupt by talking", "Talk over Ava to stop her and take your turn. Uses echo cancellation; best tested on the glasses.", "hand.raised.fill", $config.beta.bargeIn)
+                betaToggle("Lock screen & AirPods control", "Plays inaudible audio so iOS keeps the app running, and shows a lock-screen card. An AirPods or headset button press acts like the talk button.", "lock.iphone", $config.beta.stayAlive)
+                betaToggle("Offline alert", "Sends a notification if the connection to your Mac drops while the app isn't open. Asks for notification permission.", "bell.badge.fill", $config.beta.disconnectAlerts)
 
                 Button(role: .destructive) {
                     config.beta.allOff()

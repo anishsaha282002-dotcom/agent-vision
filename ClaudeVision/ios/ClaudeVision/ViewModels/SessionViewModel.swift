@@ -14,7 +14,7 @@ enum SessionState: String {
 
 @MainActor
 class SessionViewModel: ObservableObject {
-    @Published var state: SessionState = .disconnected
+    @Published var state: SessionState = .disconnected { didSet { if oldValue != state { updateNowPlaying() } } }
     @Published var transcript: [TranscriptMessage] = []
     @Published var currentTranscription: String = ""
     @Published var isConnected: Bool = false
@@ -82,6 +82,16 @@ class SessionViewModel: ObservableObject {
         speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.homeAssistantVoice)
         speechManager.configureAppleVoices(primary: config.appleVoiceId, backup: config.appleBackupVoiceId)
         applyBetaFeatures()
+        #if DEBUG
+        if CommandLine.arguments.contains("-demoTranscript") {
+            transcript = [
+                TranscriptMessage(role: .user, text: "Hey Ava, what's on my calendar this afternoon?"),
+                TranscriptMessage(role: .assistant, text: "You've got the design review at 2, then a free block until your 4:30 call."),
+                TranscriptMessage(role: .user, text: "Remind me to send the invoice before that."),
+                TranscriptMessage(role: .assistant, text: "Done. I'll remind you at 4 so it goes out before the call."),
+            ]
+        }
+        #endif
 
         // Forward Ray-Ban frames for SwiftUI reactivity
         rayBanManager.$latestImage
@@ -107,7 +117,8 @@ class SessionViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] connected in
                 self?.isConnected = connected
-                if connected { self?.lastSentFastModel = nil; self?.syncBetaModel() }
+                if connected { self?.lastSentFastModel = nil; self?.syncBetaModel(); BackgroundKeeper.shared.clearDisconnectedNotice() }
+                self?.applyStayAlive()
             }
             .store(in: &cancellables)
 
@@ -130,9 +141,13 @@ class SessionViewModel: ObservableObject {
     /// Push the Beta switches to the parts that use them. Everything off = original behaviour.
     func applyBetaFeatures() {
         let b = config.beta
-        if b.anyOn { print("[Beta] active: speech=\(b.useOnDeviceSTT) quickSend=\(b.useQuickSend) quickAnswers=\(b.useQuickAnswers) fastModel=\(b.useFastModel)") }
+        if b.anyOn { print("[Beta] active: speech=\(b.useOnDeviceSTT) quickSend=\(b.useQuickSend) quickAnswers=\(b.useQuickAnswers) fastModel=\(b.useFastModel) smartPause=\(b.useSmartPause) ack=\(b.useAcknowledge) firstReply=\(b.useFastFirstReply) bargeIn=\(b.useBargeIn) stayAlive=\(b.useStayAlive) alerts=\(b.useDisconnectAlerts) brief=\(b.useBriefAnswers)") }
         speechManager.betaOnDeviceSTT = config.beta.useOnDeviceSTT
         speechManager.betaQuickSend = config.beta.useQuickSend
+        speechManager.betaSmartPause = config.beta.useSmartPause
+        speechManager.betaBargeIn = config.beta.useBargeIn
+        applyStayAlive()
+        if config.beta.useDisconnectAlerts { BackgroundKeeper.shared.requestNotificationPermission() }
         if config.beta.useQuickAnswers, #available(iOS 26.0, *) { LocalAnswerer.prewarm() }
         syncBetaModel()
     }
@@ -168,6 +183,80 @@ class SessionViewModel: ObservableObject {
         return ClockAnswer.answer(text)
     }
 
+    /// BETA stay-alive: silent keep-alive audio + lock-screen / AirPods controls.
+    private func applyStayAlive() {
+        let keeper = BackgroundKeeper.shared
+        if config.beta.useStayAlive && isConnected {
+            keeper.startKeepAlive()
+            keeper.onRemoteToggle = { [weak self] in self?.talkPressed("remote") }
+            keeper.installRemoteControls()
+            updateNowPlaying()
+        } else {
+            keeper.stopKeepAlive()
+            keeper.removeRemoteControls()
+        }
+    }
+
+    private func updateNowPlaying() {
+        guard config.beta.useStayAlive, isConnected else { return }
+        let name = config.wakeWord.isEmpty ? "Assistant" : config.wakeWord.capitalized
+        BackgroundKeeper.shared.setNowPlaying(title: name, status: state.rawValue)
+    }
+
+    // MARK: BETA acknowledgement
+
+    private var ackGeneration = 0
+    private static let ackPhrases = ["One sec.", "Let me check.", "Working on it.", "Hang on."]
+
+    /// If Claude hasn't answered after a few seconds, say a short filler so it never feels dead.
+    private func scheduleAcknowledge() {
+        guard config.beta.useAcknowledge else { return }
+        ackGeneration += 1
+        let generation = ackGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.ackGeneration == generation, self.isProcessing,
+                  !self.speechManager.isSpeaking, !self.speechManager.isListening else { return }
+            let phrase = Self.ackPhrases.randomElement() ?? "One sec."
+            print("[Beta] Still waiting after 5 s; saying \"\(phrase)\"")
+            self.speechManager.speak(phrase)
+        }
+    }
+
+    // MARK: Background recovery (always on)
+
+    private var userPausedListening = false
+    private var watchdog: Timer?
+
+    /// Take the audio back after an interruption / reset and get listening again, even in the background.
+    private func recoverAudio(_ why: String) {
+        guard isConnected, !userPausedListening else { return }
+        print("[Background] Recovering audio: \(why)")
+        BackgroundKeeper.shared.beginTask("recover")
+        try? AudioSessionManager.shared.configureForVoiceChat()
+        BackgroundKeeper.shared.ensureKeepAlive()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            if self.isConnected, !self.speechManager.isListening, !self.speechManager.isSpeaking, !self.isProcessing {
+                self.startListening()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { BackgroundKeeper.shared.endTask("recover") }
+        }
+    }
+
+    /// Every 20 s: if everything says we should be listening but the mic is idle, bring it back.
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isConnected, !self.userPausedListening, !self.isProcessing,
+                      !self.speechManager.isSpeaking, !self.speechManager.isListening,
+                      self.frameSourceStatus.isConnected || self.activeFrameSource == .iPhone else { return }
+                print("[Background] Watchdog: mic was idle; restarting listening")
+                self.recoverAudio("watchdog")
+            }
+        }
+    }
+
     // MARK: - Bridge Callbacks
 
     private func setupBridgeCallbacks() {
@@ -180,6 +269,8 @@ class SessionViewModel: ObservableObject {
                     print("[Latency] reply received \(String(format: "%.1f", Date().timeIntervalSince(t))) s after the request was sent (Claude + network)")
                     self.sentAt = nil
                 }
+                BackgroundKeeper.shared.endTask("request")
+                self.ackGeneration += 1
                 self.transcript.append(TranscriptMessage(role: .assistant, text: text))
                 self.lastReplyAsked = text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
                 self.isProcessing = false
@@ -217,7 +308,11 @@ class SessionViewModel: ObservableObject {
 
         bridge.onDisconnect = { [weak self] in
             Task { @MainActor in
-                self?.state = .disconnected
+                guard let self else { return }
+                self.state = .disconnected
+                if self.config.beta.useDisconnectAlerts, UIApplication.shared.applicationState != .active {
+                    BackgroundKeeper.shared.notifyDisconnected("The connection to your Mac dropped. Open the app to reconnect.")
+                }
             }
         }
     }
@@ -378,9 +473,11 @@ class SessionViewModel: ObservableObject {
             return
         }
         if speechManager.isListening {
+            userPausedListening = true
             speechManager.stopListening()
             state = .idle
         } else {
+            userPausedListening = false
             startListening()
         }
     }
@@ -638,6 +735,22 @@ class SessionViewModel: ObservableObject {
 
         applyFilmingMode()
 
+        NotificationCenter.default.publisher(for: .audioInterruptionEnded)
+            .sink { [weak self] _ in self?.recoverAudio("interruption ended") }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+            .sink { [weak self] _ in
+                self?.speechManager.rebuildAudioEngine()
+                self?.recoverAudio("media services reset")
+            }
+            .store(in: &cancellables)
+        speechManager.onBargeIn = { [weak self] in
+            guard let self, self.state == .speaking else { return }
+            self.speechManager.stopSpeaking()
+            self.startListening(followUp: true)
+        }
+        startWatchdog()
+
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
                 self?.speechManager.shutdownMic()
@@ -663,12 +776,15 @@ class SessionViewModel: ObservableObject {
         sentAt = Date()
         print("[Latency] sending: \"\(text.prefix(60))\" (pause threshold \(config.speechPauseThreshold) s)")
         speechManager.playSentEarcon()
+        BackgroundKeeper.shared.beginTask("request")
+        scheduleAcknowledge()
         // Safety net: never stay stuck "thinking" (lost reply, hung camera) and ignore the user.
         let requestId = UUID()
         currentRequestId = requestId
         DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
             guard let self, self.currentRequestId == requestId, self.isProcessing else { return }
             print("[Session] No reply after 45 s; unsticking")
+            BackgroundKeeper.shared.endTask("request")
             self.isProcessing = false
             self.state = .idle
             self.startListening()
@@ -713,7 +829,13 @@ class SessionViewModel: ObservableObject {
         }
 
         // Vision modes were removed; the session's own instructions cover behavior.
-        let fullText = text
+        var fullText = text
+        if config.beta.useBriefAnswers {
+            fullText += "\n[Voice mode: keep the spoken answer to one or two short sentences unless I ask for detail.]"
+        }
+        if config.beta.useFastFirstReply {
+            fullText += "\n[Voice mode: if the full answer will take a moment, first call the reply tool with a 3 to 6 word spoken acknowledgement, then call it again with the full answer. If the answer itself is only a few words, reply once.]"
+        }
 
         // Grab latest frame
         var image: Data?

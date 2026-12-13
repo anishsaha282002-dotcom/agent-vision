@@ -6,10 +6,12 @@ struct TranscriptView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 8) {
-                    ForEach(messages) { message in
-                        MessageBubble(message: message)
-                            .id(message.id)
+                GlassGroup(spacing: 14) {
+                    LazyVStack(spacing: 8) {
+                        ForEach(messages) { message in
+                            MessageBubble(message: message)
+                                .id(message.id)
+                        }
                     }
                 }
                 .padding(.vertical, 12)
@@ -23,8 +25,6 @@ struct TranscriptView: View {
                 }
             }
         }
-        .background(.black.opacity(0.3))
-        .cornerRadius(16)
     }
 }
 
@@ -32,6 +32,16 @@ struct MessageBubble: View {
     let message: TranscriptMessage
 
     private var isUser: Bool { message.role == .user }
+
+    /// Rounded bubble with a small tail corner toward the speaker.
+    private var bubbleShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: 20,
+            bottomLeadingRadius: isUser ? 20 : 6,
+            bottomTrailingRadius: isUser ? 6 : 20,
+            topTrailingRadius: 20,
+            style: .continuous)
+    }
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
@@ -41,7 +51,7 @@ struct MessageBubble: View {
                 // Role label
                 Text(isUser ? "You" : "Ava")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(isUser ? .blue : .orange)
+                    .foregroundColor(isUser ? Color.white.opacity(0.8) : Color.cyan)
                     .textCase(.uppercase)
 
                 // Message text
@@ -72,8 +82,7 @@ struct MessageBubble: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(isUser ? Color.blue.opacity(0.25) : Color.white.opacity(0.1))
-            .cornerRadius(16, corners: isUser ? [.topLeft, .topRight, .bottomLeft] : [.topLeft, .topRight, .bottomRight])
+            .liquidGlass(bubbleShape, tint: isUser ? Color.anthropicOrange.opacity(0.55) : Color.indigo.opacity(0.35))
 
             if !isUser { Spacer(minLength: 60) }
         }

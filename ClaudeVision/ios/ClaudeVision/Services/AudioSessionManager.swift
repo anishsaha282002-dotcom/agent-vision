@@ -152,13 +152,12 @@ class AudioSessionManager {
         case .began:
             NotificationCenter.default.post(name: .audioInterruptionBegan, object: nil)
         case .ended:
-            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
-                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume) {
-                    try? configureForVoiceChat()
-                    NotificationCenter.default.post(name: .audioInterruptionEnded, object: nil)
-                }
-            }
+            // Calls, Siri, alarms: take the session back and tell the app, whether or not iOS says
+            // "should resume". (Without this the app stayed deaf after an interruption in the background.)
+            let options = AVAudioSession.InterruptionOptions(rawValue: (userInfo[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0)
+            print("[Audio] Interruption ended (shouldResume=\(options.contains(.shouldResume)))")
+            try? configureForVoiceChat()
+            NotificationCenter.default.post(name: .audioInterruptionEnded, object: nil)
         @unknown default:
             break
         }
