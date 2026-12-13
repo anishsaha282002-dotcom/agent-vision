@@ -96,6 +96,10 @@ function activity(): Database | null {
   } catch (e) { log(`activity log unavailable: ${e}`); activityDb = null }
   return activityDb
 }
+// A Siri/Shortcuts request waiting for Claude's reply (POST /ask). Only one at a time; the reply
+// goes back to the HTTP caller and is NOT broadcast to the glasses app.
+let askWaiter: { id: string; resolve: (text: string) => void; timer: ReturnType<typeof setTimeout> } | null = null
+let lastDeliveredId = ''
 // The last message heard from the glasses, waiting for Claude's reply.
 let pendingHeard: { id: string; ts: number; text: string; image: boolean } | null = null
 let lastLogged: { row: number; at: number } | null = null
@@ -415,6 +419,15 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const text = speakable(args.text as string)
         const id = nextId()
 
+        // A Siri/Shortcuts request is waiting and this reply answers it: return it to that caller only.
+        if (askWaiter && lastDeliveredId === askWaiter.id) {
+          const w = askWaiter; askWaiter = null; clearTimeout(w.timer)
+          w.resolve(text)
+          logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
+          log(`→ reply (siri): ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
+          return { content: [{ type: 'text', text: `sent ${id} (to Siri)` }] }
+        }
+
         // Generate TTS audio in parallel
         const audioPromise = generateTTS(text)
 
@@ -514,11 +527,12 @@ await mcp.connect(new StdioServerTransport())
 function deliver(
   id: string,
   text: string,
-  source: 'iphone' | 'rayban',
+  source: 'iphone' | 'rayban' | 'siri',
   image?: { path: string; name: string }
 ): void {
+  lastDeliveredId = id
   if (image) { lastImagePath = image.path; lastImageAt = Date.now() }
-  if (text) pendingHeard = { id, ts: Date.now(), text, image: !!image }
+  if (text && source !== 'siri') pendingHeard = { id, ts: Date.now(), text, image: !!image }
   void mcp.notification({
     method: 'notifications/claude/channel',
     params: {
@@ -630,7 +644,7 @@ Bun.serve({
     }
 
     // ── Auth-protected endpoints ────────────────────────────────────────
-    if (['/upload', '/message', '/files/'].some(p => url.pathname.startsWith(p)) && !checkAuth(req)) {
+    if (['/upload', '/message', '/ask', '/files/'].some(p => url.pathname.startsWith(p)) && !checkAuth(req)) {
       return unauthorized()
     }
 
@@ -668,6 +682,30 @@ Bun.serve({
         deliver(id, text, source)
         logActivity({ ts: new Date().toISOString(), direction: 'in', source, text: text.slice(0, 100) })
         return Response.json({ ok: true, id, delivered_to: clients.size, clients: clients.size })
+      })()
+    }
+
+    // ── Ask: Siri / Shortcuts request that waits for Claude's spoken-style answer ──
+    if (url.pathname === '/ask' && req.method === 'POST') {
+      return (async () => {
+        const body = await req.json().catch(() => ({})) as { text?: string; task?: string }
+        const text = String(body.text ?? '').trim().slice(0, 4000)
+        if (!text) return Response.json({ error: 'empty request' }, { status: 400 })
+        if (askWaiter) return Response.json({ error: 'busy: another request is being answered' }, { status: 429 })
+        const id = nextId()
+        const framed = `[Spoken request via Siri on Bradley's iPhone${body.task ? `, task: ${String(body.task).slice(0, 60)}` : ''}. Reply with the reply tool in one to three short spoken sentences: plain words, no markdown, no lists.]\n${text}`
+        const answer = new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => { askWaiter = null; reject(new Error('timeout')) }, 55_000)
+          askWaiter = { id, resolve, timer }
+        })
+        deliver(id, framed, 'siri')
+        logActivity({ ts: new Date().toISOString(), direction: 'in', source: 'siri', text: text.slice(0, 100) })
+        try {
+          const reply = await answer
+          return Response.json({ ok: true, id, reply })
+        } catch {
+          return Response.json({ error: 'timeout: Ava did not answer in time' }, { status: 504 })
+        }
       })()
     }
 
