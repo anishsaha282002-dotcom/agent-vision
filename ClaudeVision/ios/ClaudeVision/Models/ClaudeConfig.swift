@@ -27,6 +27,11 @@ struct ClaudeConfig: Codable {
     /// a quick follow-up to a reply.
     var listenMode: String = "always"
     var wakeWord: String = "Claude"
+    /// Apple (on-device) voices for spoken replies, by AVSpeechSynthesisVoice identifier.
+    /// Defaults: Ava (Premium), backup Ava (Enhanced). Blank = automatic: the best installed English voice.
+    /// The backup is used when the main voice is no longer installed.
+    var appleVoiceId: String = "com.apple.voice.premium.en-US.Ava"
+    var appleBackupVoiceId: String = "com.apple.voice.enhanced.en-US.Ava"
 
     /// Host with whitespace, any scheme, path, or ":port" stripped, so a pasted
     /// "http://192.168.1.20:18790/" can't crash URL building.
@@ -181,6 +186,7 @@ extension ClaudeConfig {
         case gatewayHost, gatewayPort, videoFrameInterval, videoJPEGQuality, speechPauseThreshold
         case elevenLabsAPIKey, elevenLabsVoiceId, channelToken, awayHost
         case homeAssistantURL, homeAssistantFirst, filmingMode, homeAssistantVoice, listenMode, wakeWord
+        case appleVoiceId, appleBackupVoiceId
     }
 
     func encode(to encoder: Encoder) throws {
@@ -198,6 +204,8 @@ extension ClaudeConfig {
         try c.encode(homeAssistantVoice, forKey: .homeAssistantVoice)
         try c.encode(listenMode, forKey: .listenMode)
         try c.encode(wakeWord, forKey: .wakeWord)
+        try c.encode(appleVoiceId, forKey: .appleVoiceId)
+        try c.encode(appleBackupVoiceId, forKey: .appleBackupVoiceId)
     }
 }
 
@@ -224,5 +232,7 @@ extension ClaudeConfig {
         homeAssistantVoice = try c.decodeIfPresent(String.self, forKey: .homeAssistantVoice) ?? homeAssistantVoice
         listenMode = try c.decodeIfPresent(String.self, forKey: .listenMode) ?? listenMode
         wakeWord = try c.decodeIfPresent(String.self, forKey: .wakeWord) ?? wakeWord
+        appleVoiceId = try c.decodeIfPresent(String.self, forKey: .appleVoiceId) ?? appleVoiceId
+        appleBackupVoiceId = try c.decodeIfPresent(String.self, forKey: .appleBackupVoiceId) ?? appleBackupVoiceId
     }
 }

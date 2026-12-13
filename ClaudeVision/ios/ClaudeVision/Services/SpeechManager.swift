@@ -150,6 +150,8 @@ class SpeechManager: NSObject, ObservableObject {
 
     // Fallback TTS — Apple (if no ElevenLabs key)
     private let appleSynthesizer = AVSpeechSynthesizer()
+    private var appleVoiceId: String = ""
+    private var appleBackupVoiceId: String = ""
 
     /// Words to bias recognition toward (the wake word).
     var contextualStrings: [String] = []
@@ -186,6 +188,11 @@ class SpeechManager: NSObject, ObservableObject {
         haVoiceBaseURL = engine.isEmpty ? nil : baseURL
         haVoiceEngine = engine
         if haVoiceBaseURL != nil { print("[Speech] Home Assistant voice: \(engine)") }
+    }
+
+    func configureAppleVoices(primary: String, backup: String) {
+        appleVoiceId = primary
+        appleBackupVoiceId = backup
     }
 
     func setVoice(_ voiceId: String) {
@@ -530,15 +537,8 @@ class SpeechManager: NSObject, ObservableObject {
 
     private func speakWithApple(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        utterance.voice = AppleVoices.resolve(primary: appleVoiceId, backup: appleBackupVoiceId)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-
-        if let premiumVoice = AVSpeechSynthesisVoice.speechVoices().first(where: {
-            $0.language == "en-US" && $0.quality == .enhanced
-        }) {
-            utterance.voice = premiumVoice
-        }
-
         appleSynthesizer.speak(utterance)
     }
 
@@ -699,5 +699,57 @@ final class WAVStreamPlayer {
         guard hay.count >= needle.count else { return nil }
         for i in 0...(hay.count - needle.count) where Array(hay[i..<i + needle.count]) == needle { return i }
         return nil
+    }
+}
+
+// MARK: - Apple voice selection
+
+/// Installed on-device English voices, and which one to speak with.
+enum AppleVoices {
+    /// Premium first, then Enhanced, then standard; US English before other accents; then by name.
+    static func installedEnglish() -> [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("en") }
+            .sorted {
+                if $0.quality.rawValue != $1.quality.rawValue { return $0.quality.rawValue > $1.quality.rawValue }
+                let u0 = $0.language == "en-US", u1 = $1.language == "en-US"
+                if u0 != u1 { return u0 }
+                return $0.name < $1.name
+            }
+    }
+
+    static func qualityLabel(_ q: AVSpeechSynthesisVoiceQuality) -> String {
+        switch q {
+        case .premium: return "Premium"
+        case .enhanced: return "Enhanced"
+        default: return "Standard"
+        }
+    }
+
+    static func label(_ v: AVSpeechSynthesisVoice) -> String {
+        "\(v.name) · \(qualityLabel(v.quality)) · \(v.language)"
+    }
+
+    /// The chosen voice if installed, else the backup if installed, else the best installed
+    /// US English voice (Premium, Enhanced, then the default one).
+    static func resolve(primary: String, backup: String) -> AVSpeechSynthesisVoice? {
+        for id in [primary, backup] where !id.isEmpty {
+            if let v = AVSpeechSynthesisVoice(identifier: id) { return v }
+        }
+        let us = installedEnglish().filter { $0.language == "en-US" }
+        return us.first ?? AVSpeechSynthesisVoice(language: "en-US")
+    }
+}
+
+/// Speaks a short sample for the voice pickers in Settings.
+final class VoicePreviewer {
+    static let shared = VoicePreviewer()
+    private let synth = AVSpeechSynthesizer()
+
+    func preview(identifier: String, backup: String = "") {
+        if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+        let u = AVSpeechUtterance(string: "Hi, I'm Ava, Bradley's assistant. This is how I sound.")
+        u.voice = AppleVoices.resolve(primary: identifier, backup: backup)
+        synth.speak(u)
     }
 }

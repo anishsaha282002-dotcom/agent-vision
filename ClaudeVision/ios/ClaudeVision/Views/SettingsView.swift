@@ -508,21 +508,43 @@ struct SettingsView: View {
                     .foregroundStyle(rayBanManager.isRegistered ? .green : accentColor)
             }
 
-            // Connect button
-            if !rayBanManager.isRegistered {
-                Button {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    onConnectGlasses()
-                } label: {
-                    HStack(spacing: 14) {
-                        settingIcon("link.circle.fill", color: accentColor)
-                        Text("Connect Glasses via Meta AI")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.subheadline)
-                            .foregroundStyle(.tertiary)
-                    }
+            // What the SDK says about the glasses right now, and the last problem in plain words
+            VStack(alignment: .leading, spacing: 6) {
+                Text(rayBanManager.deviceSummary)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                if let issue = rayBanManager.lastIssue {
+                    Text(issue)
+                        .font(.caption)
+                        .foregroundStyle(accentColor)
+                }
+            }
+
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                rayBanManager.restart()
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("arrow.clockwise.circle.fill", color: accentColor)
+                    Text("Restart Glasses Connection")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+            }
+
+            // Connect button: also shown when registered, so Meta AI can be opened to wake the glasses link
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onConnectGlasses()
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("link.circle.fill", color: accentColor)
+                    Text(rayBanManager.isRegistered ? "Open Meta AI to Reconnect Glasses" : "Connect Glasses via Meta AI")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.subheadline)
+                        .foregroundStyle(.tertiary)
                 }
             }
 
@@ -584,6 +606,8 @@ struct SettingsView: View {
                     .tint(accentColor)
             }
 
+            appleVoicePickers
+
             HStack(spacing: 14) {
                 settingIcon("speaker.wave.3.fill", color: .green)
                 Text("TTS Provider")
@@ -599,6 +623,49 @@ struct SettingsView: View {
             Label("Voice & Speech", systemImage: "mic.circle")
                 .textCase(nil)
                 .font(.subheadline.weight(.semibold))
+        }
+    }
+
+    // MARK: - Apple voice pickers
+
+    @ViewBuilder
+    private var appleVoicePickers: some View {
+        let voices = AppleVoices.installedEnglish()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                settingIcon("person.wave.2.fill", color: .green)
+                Picker("Voice", selection: $config.appleVoiceId) {
+                    Text("Automatic (best installed)").tag("")
+                    ForEach(voices, id: \.identifier) { v in
+                        Text(AppleVoices.label(v)).tag(v.identifier)
+                    }
+                    if !config.appleVoiceId.isEmpty && !voices.contains(where: { $0.identifier == config.appleVoiceId }) {
+                        Text("Not installed").tag(config.appleVoiceId)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            HStack(spacing: 14) {
+                settingIcon("arrow.uturn.backward.circle.fill", color: .green)
+                Picker("Backup Voice", selection: $config.appleBackupVoiceId) {
+                    Text("Automatic").tag("")
+                    ForEach(voices, id: \.identifier) { v in
+                        Text(AppleVoices.label(v)).tag(v.identifier)
+                    }
+                    if !config.appleBackupVoiceId.isEmpty && !voices.contains(where: { $0.identifier == config.appleBackupVoiceId }) {
+                        Text("Not installed").tag(config.appleBackupVoiceId)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            Button {
+                VoicePreviewer.shared.preview(identifier: config.appleVoiceId, backup: config.appleBackupVoiceId)
+            } label: {
+                Label("Preview voice", systemImage: "play.circle.fill")
+            }
+            Text("Premium voices sound best. To add more: iPhone Settings → Accessibility → Spoken Content → Voices → English, then download a Premium voice. The backup voice is used if the main one gets removed.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -946,7 +1013,7 @@ struct RayBanInstructionsView: View {
                     Divider()
 
                     sectionHeader("Troubleshooting", icon: "questionmark.circle")
-                    bulletPoint("\"Device unavailable\" or \"session keeps stopping\": turn the glasses off and on with the power switch, then reselect Meta Ray-Ban")
+                    bulletPoint("\"Device unavailable\" or \"session keeps stopping\": turn the glasses off and on, wear them with the arms open, then tap Restart Glasses Connection in Settings")
                     bulletPoint("Registration fails: check Developer Mode is still ON in Meta AI (updates can turn it off). Meta AI keeps one Developer Mode app at a time")
                     bulletPoint("No device found: glasses powered on, arms unfolded, connected to this iPhone in Meta AI")
                     bulletPoint("Glasses need update: open Meta AI and install the firmware update (Meta's SDK needs glasses firmware V130+)")

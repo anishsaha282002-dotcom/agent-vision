@@ -4,6 +4,7 @@ import MWDATCore
 @main
 struct ClaudeVisionApp: App {
     init() {
+        print("[App] ==== launch iOS \(UIDevice.current.systemVersion) \(UIDevice.current.model) ====")
         do {
             try Wearables.configure()
             print("[App] DAT SDK configured")

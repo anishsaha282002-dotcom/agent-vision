@@ -404,12 +404,15 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }))
 
+// Spoken names: the TTS reads an all-caps "AVA" letter by letter. Write it as the name "Ava".
+const speakable = (t: string) => t.replace(/\bAVA\b/g, 'Ava')
+
 mcp.setRequestHandler(CallToolRequestSchema, async req => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>
   try {
     switch (req.params.name) {
       case 'reply': {
-        const text = args.text as string
+        const text = speakable(args.text as string)
         const id = nextId()
 
         // Generate TTS audio in parallel
@@ -489,7 +492,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
       }
 
       case 'edit_message': {
-        broadcast({ type: 'reply', id: args.message_id as string, text: args.text as string })
+        broadcast({ type: 'reply', id: args.message_id as string, text: speakable(args.text as string) })
         return { content: [{ type: 'text', text: 'ok' }] }
       }
 

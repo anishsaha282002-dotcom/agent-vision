@@ -28,6 +28,16 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     @Published var batteryLevel: Int?
     @Published var isCharging: Bool = false
     private var batteryToken: (any AnyListenerToken)?
+    /// One line with everything the SDK reports about the glasses (model, link, worn, hinge, battery).
+    @Published var deviceSummary: String = "No glasses detected"
+    /// The last glasses problem in plain words (nil when fine). The same text goes to the log.
+    @Published var lastIssue: String?
+    private var snapshot = ""
+    private var stateKey = ""
+    private var retryTask: Task<Void, Never>?
+    private var devicesTask: Task<Void, Never>?
+    /// Unregistration was requested (Meta AI shows "Disconnect this app?"); register again once it completes.
+    private var reRegisterAfterUnregister = false
 
     // DAT SDK 1.x: DeviceSession -> Camera -> Stream
     private var deviceSession: DeviceSession?
@@ -42,12 +52,13 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// The camera only runs on demand (double press, or a request that needs to see).
     @Published private(set) var cameraOn = false
     private var framesSinceStart = 0
+    private var cameraRetries = 0
     private var cameraStarting = false
     private var cameraAfterRestart = false
     private var lastCameraSessionRestart = Date.distantPast
     private var cameraStartBegan = Date.distantPast
     private var cameraIdleTimer: Timer?
-    private static let cameraIdleSeconds: TimeInterval = 10
+    private static let cameraIdleSeconds: TimeInterval = 25
     private var deviceSelector: AutoDeviceSelector?
     private let sessionTokens = ListenerTokenBag()
     private let streamTokens = ListenerTokenBag()
@@ -89,6 +100,12 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                     self.registrationState = "unregistered"
                     self.isRegistered = false
                     print("[RayBan] Not registered")
+                    if self.reRegisterAfterUnregister {
+                        self.reRegisterAfterUnregister = false
+                        print("[RayBan] Unregistered; registering again")
+                        self.startAfterRegistration = true
+                        Task { await self.register() }
+                    }
                 @unknown default:
                     break
                 }
@@ -110,10 +127,31 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
     }
 
-    func register() async {
-        guard !isRegistered else {
+    /// force: open Meta AI again even when already registered (wakes the glasses link and re-approves).
+    func register(force: Bool = false) async {
+        guard !isRegistered || force else {
             print("[RayBan] Already registered")
             return
+        }
+        if force {
+            print("[RayBan] Forced registration (registered=\(isRegistered), state=\(Wearables.shared.registrationState))")
+            // Drop the current glasses session, then restart it as soon as registration completes.
+            stop()
+            startAfterRegistration = true
+            if isRegistered {
+                // The app can believe it is registered while Meta AI has no working link for it.
+                // Meta AI shows "Disconnect this app?"; once that is confirmed the registration state
+                // changes and the monitor below registers again (Meta AI then asks for approval).
+                reRegisterAfterUnregister = true
+                do {
+                    try await Wearables.shared.startUnregistration()
+                    print("[RayBan] Unregistration started in Meta AI; waiting for it to be confirmed there")
+                    return
+                } catch {
+                    print("[RayBan] Unregistration failed: \(error); registering directly")
+                    reRegisterAfterUnregister = false
+                }
+            }
         }
 
         do {
@@ -153,8 +191,13 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         deviceMonitorTask = Task { @MainActor in
             for await device in selector.activeDeviceStream() {
                 self.hasActiveDevice = device != nil
-                self.glassesName = device != nil ? "Ray-Ban Meta" : "No Device"
+                self.glassesName = device != nil ? "Glasses" : "No Device"
                 print("[RayBan] Active device: \(device != nil)")
+                if device == nil {
+                    self.snapshot = ""
+                    self.deviceSummary = "No glasses detected"
+                    self.lastIssue = "No glasses detected. Switch them on, wear them with the arms open, and check Meta AI shows them connected."
+                }
                 if let id = device { self.logDevice(id); self.watchBattery(id) }
                 if device != nil && self.deviceSession == nil {
                     await self.waitForAudioToSettle()
@@ -163,6 +206,58 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                     }
                 }
             }
+            print("[RayBan] Active-device stream ended")
+        }
+
+        // What the SDK knows about, right now and whenever it changes.
+        logKnownDevices(wearables.devices, reason: "start")
+        devicesTask?.cancel()
+        devicesTask = Task { @MainActor in
+            for await ids in wearables.devicesStream() {
+                self.logKnownDevices(ids, reason: "device list changed")
+            }
+        }
+        Task { @MainActor in
+            for p in [Permission.camera, Permission.microphone] {
+                do {
+                    let status = try await wearables.checkPermissionStatus(p)
+                    print("[RayBan] Permission \(p): \(status)")
+                } catch {
+                    print("[RayBan] Permission \(p) check failed: \(error)")
+                }
+            }
+        }
+
+        // Watchdog: while there is no active device, log what the SDK sees every 10 s for a minute,
+        // and say it out loud in the UI after 20 s.
+        Task { @MainActor in
+            for i in 1...6 {
+                try? await Task.sleep(for: .seconds(10))
+                guard self.deviceSelector === selector, !self.hasActiveDevice else { return }
+                self.logKnownDevices(Wearables.shared.devices, reason: "no active device after \(i * 10)s")
+                if i == 2 {
+                    let msg = "No glasses detected after 20 s. Switch them on, wear them with the arms open, and check Meta AI shows them connected."
+                    print("[RayBan] \(msg) registration=\(Wearables.shared.registrationState)")
+                    self.lastIssue = msg
+                    self.connectionStatus = .error(msg)
+                }
+            }
+        }
+    }
+
+    /// Log every device the SDK knows about with its full state, even when none is "active".
+    private func logKnownDevices(_ ids: [DeviceIdentifier], reason: String) {
+        print("[RayBan] Known devices (\(reason)): \(ids.count)")
+        for id in ids {
+            guard let d = Wearables.shared.deviceForIdentifier(id) else {
+                print("[RayBan]   \(id): no metadata")
+                continue
+            }
+            let line = describe(name: d.nameOrId(), type: d.deviceType(), link: d.linkState, compat: d.compatibility(),
+                                battery: d.batteryLevel, charging: d.chargingState, don: d.donState,
+                                hinge: d.hingeState, thermal: d.thermalLevel)
+            print("[RayBan]   \(line)")
+            if !hasActiveDevice { deviceSummary = "Seen but not active: \(line)" }
         }
     }
 
@@ -184,16 +279,97 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         print("[RayBan] Audio settled (glasses mic: \(audio.hasGlassesMic)) — starting session")
     }
 
+    private func describe(name: String, type: DeviceType, link: LinkState, compat: Compatibility, battery: Int?,
+                           charging: ChargingState, don: DonState, hinge: HingeState, thermal: ThermalLevel) -> String {
+        "\(name) type=\(type.rawValue) link=\(link) compat=\(compat) battery=\(battery.map { "\($0)%" } ?? "?") charging=\(charging) worn=\(don) hinge=\(hinge) thermal=\(thermal)"
+    }
+
     private func watchBattery(_ id: DeviceIdentifier) {
         guard let d = Wearables.shared.deviceForIdentifier(id) else { return }
         batteryLevel = d.batteryLevel
         isCharging = d.chargingState == .charging
         print("[RayBan] Battery: \(d.batteryLevel.map { "\($0)%" } ?? "unknown")\(isCharging ? " (charging)" : "")")
+        let name = d.nameOrId()
+        let type = d.deviceType()
+        snapshot = describe(name: name, type: type, link: d.linkState, compat: d.compatibility(), battery: d.batteryLevel,
+                            charging: d.chargingState, don: d.donState, hinge: d.hingeState, thermal: d.thermalLevel)
+        stateKey = "\(d.linkState)-\(d.donState)-\(d.hingeState)"
+        deviceSummary = snapshot
+        print("[RayBan] Snapshot: \(snapshot)")
         batteryToken = d.addDeviceStateListener { [weak self] state in
             Task { @MainActor [weak self] in
-                self?.batteryLevel = state.batteryLevel
-                self?.isCharging = state.chargingState == .charging
+                guard let self else { return }
+                self.batteryLevel = state.batteryLevel
+                self.isCharging = state.chargingState == .charging
+                let line = self.describe(name: name, type: type, link: state.linkState, compat: state.compatibility,
+                                         battery: state.batteryLevel, charging: state.chargingState, don: state.donState,
+                                         hinge: state.hingeState, thermal: state.thermalLevel)
+                guard line != self.snapshot else { return }
+                print("[RayBan] Glasses changed: \(line)")
+                self.snapshot = line
+                self.deviceSummary = line
+                let key = "\(state.linkState)-\(state.donState)-\(state.hingeState)"
+                if key != self.stateKey {
+                    self.stateKey = key
+                    // Worn, hinge or link changed: a fresh chance to start the session.
+                    self.nudgeSession(reason: "glasses state changed (\(key))")
+                }
             }
+        }
+    }
+
+    /// Something changed on the glasses: reset the retry counter and try to start the session now.
+    private func nudgeSession(reason: String) {
+        guard let sel = deviceSelector, deviceSession == nil, hasActiveDevice else { return }
+        print("[RayBan] Retrying the session now: \(reason)")
+        retryTask?.cancel()
+        retryTask = nil
+        sessionAttempts = 0
+        startSession(with: sel)
+    }
+
+    /// Hints taken from the latest glasses snapshot, to explain a failed session start.
+    private func stateHint() -> String {
+        var hints: [String] = []
+        if snapshot.contains("worn=doffed") { hints.append("The glasses report they are not being worn.") }
+        if snapshot.contains("hinge=closed") { hints.append("The glasses report the arms are folded.") }
+        if snapshot.contains("charging=charging") { hints.append("The glasses report they are charging.") }
+        if snapshot.contains("link=disconnected") { hints.append("The glasses report no Bluetooth link.") }
+        if snapshot.contains("compat=deviceUpdateRequired") { hints.append("The glasses need a firmware update in Meta AI.") }
+        if snapshot.contains("compat=sdkUpdateRequired") { hints.append("This app's Meta SDK is too old for these glasses.") }
+        if hints.isEmpty { hints.append(snapshot.isEmpty ? "No glasses snapshot yet." : "The glasses state looks normal; see the log.") }
+        return hints.joined(separator: " ")
+    }
+
+    private func plainMessage(for error: DeviceSessionError) -> String {
+        switch error {
+        case .noEligibleDevice:
+            return "No eligible glasses. Switch them on, wear them with the arms open, and check Meta AI shows them connected."
+        case .thermalCritical, .thermalEmergency:
+            return "The glasses are too hot. Let them cool down."
+        case .batteryCritical, .peakPowerShutdown:
+            return "The glasses battery is too low."
+        case .insufficientSDKVersion:
+            return "This app's Meta SDK is too old for the glasses. Update the app."
+        case .notRegistered:
+            return "Not registered with Meta AI. Tap Connect Glasses via Meta AI."
+        case .dwaUnavailable, .dwaOutOfStuRange:
+            return "Meta's glasses service is unavailable (\(error)). Check Meta AI and the glasses firmware."
+        case .unexpectedError(let detail):
+            return "The glasses session failed to start (\(detail)). \(stateHint())"
+        default:
+            return "Glasses session problem: \(error). \(stateHint())"
+        }
+    }
+
+    /// Settings button: drop everything and start the glasses connection again from scratch.
+    func restart() {
+        print("[RayBan] Manual restart requested")
+        stop()
+        lastIssue = nil
+        do { try start() } catch {
+            print("[RayBan] Restart failed: \(error)")
+            connectionStatus = .error(error.localizedDescription)
         }
     }
 
@@ -202,7 +378,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             print("[RayBan] Device \(id): no metadata"); return
         }
         let compat = d.compatibility()
-        print("[RayBan] Device '\(d.nameOrId())' type=\(d.deviceType()) link=\(d.linkState) compatibility=\(compat)")
+        glassesName = "\(d.nameOrId()) (\(d.deviceType().rawValue))"
+        print("[RayBan] Device '\(d.nameOrId())' type=\(d.deviceType()) link=\(d.linkState) compatibility=\(compat) supportsDisplay=\(d.supportsDisplay()) deviceUUID=\(d.deviceUUID)")
         switch compat {
         case .deviceUpdateRequired:
             connectionStatus = .error("Glasses firmware update required — update them in the Meta AI app.")
@@ -216,6 +393,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         sessionAttempts += 1
         let wearables = Wearables.shared
         do {
+            print("[RayBan] Creating session (attempt \(sessionAttempts)): \(snapshot.isEmpty ? "no snapshot" : snapshot)")
             let session = try wearables.createSession(deviceSelector: selector)
             deviceSession = session
             session.statePublisher.listen { [weak self] (state: DeviceSessionState) in
@@ -223,20 +401,24 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             }.store(in: sessionTokens)
             session.errorPublisher.listen { [weak self] (error: DeviceSessionError) in
                 Task { @MainActor [weak self] in
-                    print("[RayBan] Session error: \(error)")
+                    print("[RayBan] Session error: \(error) | \(self?.snapshot ?? "")")
                     if error == .datAppOnTheGlassesUpdateRequired {
+                        self?.lastIssue = "Your glasses need a Meta software update. Opening Meta AI…"
                         self?.connectionStatus = .error("Your glasses need a Meta software update. Opening Meta AI…")
                         try? await Wearables.shared.openDATGlassesAppUpdate()
-                    } else {
-                        self?.connectionStatus = .error(error.localizedDescription)
+                    } else if let self {
+                        let msg = self.plainMessage(for: error)
+                        self.lastIssue = msg
+                        self.connectionStatus = .error(msg)
                     }
                 }
             }.store(in: sessionTokens)
             print("[RayBan] Starting device session...")
             try session.start()
         } catch {
-            print("[RayBan] Could not start session: \(error)")
-            connectionStatus = .error(error.localizedDescription)
+            print("[RayBan] Could not start session: \(error) | \(snapshot)")
+            lastIssue = "Could not start the glasses session: \(error.localizedDescription). \(stateHint())"
+            connectionStatus = .error(lastIssue ?? error.localizedDescription)
             deviceSession = nil
             sessionTokens.clear()
         }
@@ -265,16 +447,24 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             deviceSession = nil
             sessionTokens.clear()
             isRunning = false
-            if let sel = deviceSelector, sessionAttempts < 4 {
-                connectionStatus = .connecting
-                print("[RayBan] Session stopped; retrying (attempt \(sessionAttempts + 1)) in 3s")
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(3))
+            if let sel = deviceSelector {
+                // Back off 3, 6, 12, 24, 48 s, then every 60 s for as long as the glasses are wanted.
+                let delays: [Double] = [3, 6, 12, 24, 48]
+                let delay = sessionAttempts < delays.count ? delays[sessionAttempts] : 60
+                if sessionAttempts < 4 {
+                    connectionStatus = .connecting
+                } else {
+                    connectionStatus = .error(lastIssue ?? "The glasses session keeps stopping. See Settings → Glasses for details.")
+                }
+                print("[RayBan] Session stopped; retry \(sessionAttempts + 1) in \(Int(delay))s | \(snapshot)")
+                retryTask?.cancel()
+                retryTask = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(delay))
+                    if Task.isCancelled { return }
                     await self.waitForAudioToSettle()
+                    if Task.isCancelled { return }
                     if self.deviceSession == nil, self.deviceSelector === sel { self.startSession(with: sel) }
                 }
-            } else {
-                connectionStatus = .error("Glasses session keeps stopping. Turn the glasses off and on with the power switch, check Developer Mode in Meta AI, then reselect Meta Ray-Ban.")
             }
         default:
             break
@@ -406,6 +596,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                     self.latestImage = image
                     self.frameCount += 1
                     self.framesSinceStart += 1
+                    self.cameraRetries = 0
                     let now = Date()
                     if now.timeIntervalSince(self.lastCaptureTime) >= self.frameInterval {
                         self.lastCaptureTime = now
@@ -425,6 +616,17 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
                     guard let self else { return }
                     let neverStreamed = self.framesSinceStart == 0
                     self.stopCamera()
+                    // First failure on a fresh stream: just try the stream again shortly (cheap),
+                    // before restarting the whole glasses session (slow, drops buttons and mic).
+                    if neverStreamed, self.cameraRetries < 1 {
+                        self.cameraRetries += 1
+                        print("[RayBan] Camera stream failed (\(error)); retrying the stream once in 1.5 s | \(self.snapshot)")
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(1500))
+                            await self.startCamera()
+                        }
+                        return
+                    }
                     // The stream sometimes can't start again on the same session (seen on iPad):
                     // restart the glasses session once, then start the camera when it's back.
                     if neverStreamed, Date().timeIntervalSince(self.lastCameraSessionRestart) > 60 {
@@ -487,6 +689,10 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         inputsTask = nil
         inputs = nil
         sessionAttempts = 0
+        retryTask?.cancel()
+        retryTask = nil
+        devicesTask?.cancel()
+        devicesTask = nil
         startAfterRegistration = false
         cameraIdleTimer?.invalidate()
         cameraIdleTimer = nil

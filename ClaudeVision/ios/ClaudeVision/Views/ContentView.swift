@@ -11,6 +11,7 @@ extension Color {
 
 struct ContentView: View {
     @StateObject private var viewModel = SessionViewModel()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showSettings = false
     @State private var textInput = ""
     @State private var hasRequestedPermissions = false
@@ -53,17 +54,15 @@ struct ContentView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
 
-                Spacer()
-
-                // -- Transcript (slides up from bottom like iMessage) --
-                if !viewModel.transcript.isEmpty {
+                // -- Transcript: fills the screen between the header and the input --
+                if viewModel.transcript.isEmpty {
+                    Spacer()
+                } else {
                     TranscriptView(messages: viewModel.transcript)
-                        .frame(maxHeight: UIScreen.main.bounds.height * 0.35)
+                        .frame(maxHeight: .infinity)
                         .padding(.horizontal, 12)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .bottom).combined(with: .opacity),
-                            removal: .opacity
-                        ))
+                        .padding(.top, 8)
+                        .transition(.opacity)
                 }
 
                 // -- Live Transcription --
@@ -121,6 +120,10 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.2), value: viewModel.state)
         .animation(.easeInOut(duration: 0.2), value: viewModel.errorMessage != nil)
         .animation(.easeInOut(duration: 0.25), value: viewModel.codeToastMessage != nil)
+        .onChange(of: scenePhase) { _, phase in
+            print("[App] scenePhase: \(phase)")
+            if phase == .active { viewModel.appBecameActive() }
+        }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
         }
@@ -149,26 +152,11 @@ struct ContentView: View {
 
                 if viewModel.rayBanFrame == nil {
                     Color.black
-                    VStack(spacing: 16) {
-                        Image(systemName: "eyeglasses")
-                            .font(.system(size: 52, weight: .thin))
-                            .foregroundStyle(.linearGradient(
-                                colors: [.anthropicOrange.opacity(0.6), .anthropicOrange.opacity(0.2)],
-                                startPoint: .top, endPoint: .bottom
-                            ))
-                        if viewModel.frameSourceStatus.isConnected && !viewModel.glassesCameraOn {
-                            Text("Camera off · double-press to look")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else if viewModel.frameSourceStatus.isConnected {
-                            ProgressView()
-                                .tint(.anthropicOrange)
-                                .scaleEffect(1.1)
+                    // The glasses status now lives in the header at the top (like a chat avatar).
+                    if viewModel.frameSourceStatus.isConnected && viewModel.glassesCameraOn {
+                        VStack(spacing: 10) {
+                            ProgressView().tint(.anthropicOrange).scaleEffect(1.1)
                             Text("Receiving stream...")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text(viewModel.frameSourceStatus.label)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -190,6 +178,63 @@ struct ContentView: View {
     // MARK: - Top Bar
 
     private var topBar: some View {
+        VStack(spacing: 8) {
+            chatHeader
+            statusRow
+        }
+    }
+
+    /// Chat-style header: Ava's avatar (the synced glasses), her name and a status line, settings on the right.
+    private var chatHeader: some View {
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                Circle()
+                    .fill(.black.opacity(0.55))
+                    .overlay(Circle().stroke(Color.anthropicOrange.opacity(0.7), lineWidth: 1.5))
+                    .frame(width: 48, height: 48)
+                AdventurerGlassesIcon(color: .anthropicOrange)
+                    .frame(width: 30)
+                    .frame(width: 48, height: 48)
+                Circle()
+                    .fill(viewModel.isConnected && viewModel.frameSourceStatus.isConnected ? Color.green : Color.red)
+                    .frame(width: 12, height: 12)
+                    .overlay(Circle().stroke(.black, lineWidth: 2))
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(viewModel.config.wakeWord.isEmpty ? "Assistant" : viewModel.config.wakeWord.capitalized)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(headerSubtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(2)
+            }
+
+            Spacer()
+
+            Button {
+                triggerHaptic(.light)
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+        }
+    }
+
+    private var headerSubtitle: String {
+        let battery = viewModel.glassesBattery.map { " · \($0)%" } ?? ""
+        if viewModel.frameSourceStatus.isConnected {
+            return (viewModel.glassesCameraOn ? "Glasses camera on" : "Glasses connected · double-press to look") + battery
+        }
+        return viewModel.frameSourceStatus.label
+    }
+
+    private var statusRow: some View {
         HStack(spacing: 10) {
             // Connection indicator
             HStack(spacing: 6) {
@@ -202,9 +247,8 @@ struct ContentView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(viewModel.isConnected ? .white : .white.opacity(0.5))
 
-                Image(systemName: viewModel.activeFrameSource.icon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(frameSourceColor)
+                AdventurerGlassesIcon(color: frameSourceColor)
+                    .frame(width: 24, height: 10)
 
                 if let level = viewModel.glassesBattery {
                     HStack(spacing: 3) {
@@ -244,18 +288,6 @@ struct ContentView: View {
             }
 
             Spacer()
-
-            // Settings button
-            Button {
-                triggerHaptic(.light)
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
         }
     }
 

@@ -31,6 +31,7 @@ class SessionViewModel: ObservableObject {
             )
             speechManager.setVoice(config.elevenLabsVoiceId)
             speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.homeAssistantVoice)
+            speechManager.configureAppleVoices(primary: config.appleVoiceId, backup: config.appleBackupVoiceId)
             applyFilmingMode()
             config.save()
         }
@@ -78,6 +79,7 @@ class SessionViewModel: ObservableObject {
             voiceId: config.elevenLabsVoiceId
         )
         speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.homeAssistantVoice)
+        speechManager.configureAppleVoices(primary: config.appleVoiceId, backup: config.appleBackupVoiceId)
 
         // Forward Ray-Ban frames for SwiftUI reactivity
         rayBanManager.$latestImage
@@ -106,6 +108,13 @@ class SessionViewModel: ObservableObject {
         bridge.$mode
             .receive(on: RunLoop.main)
             .assign(to: &$connectionMode)
+
+        // activeFrameSource's didSet does not run for its initial value, so nothing
+        // started the glasses at launch. Start the chosen source explicitly.
+        Task { @MainActor [weak self] in
+            print("[App] Starting frame source at launch: \(self?.activeFrameSource.rawValue ?? "?")")
+            self?.startActiveFrameSource()
+        }
     }
 
     // MARK: - Bridge Callbacks
@@ -116,6 +125,10 @@ class SessionViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
 
+                if let t = self.sentAt {
+                    print("[Latency] reply received \(String(format: "%.1f", Date().timeIntervalSince(t))) s after the request was sent (Claude + network)")
+                    self.sentAt = nil
+                }
                 self.transcript.append(TranscriptMessage(role: .assistant, text: text))
                 self.lastReplyAsked = text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
                 self.isProcessing = false
@@ -241,7 +254,19 @@ class SessionViewModel: ObservableObject {
     }
 
     func connectGlasses() async {
-        await rayBanManager.register()
+        await rayBanManager.register(force: true)
+    }
+
+    /// Settings button and app-foreground hook: start the glasses connection again from scratch.
+    func restartGlasses() {
+        rayBanManager.restart()
+    }
+
+    /// The app came to the foreground: make sure the glasses source is trying to connect.
+    func appBecameActive() {
+        guard activeFrameSource == .rayBan, !rayBanManager.connectionStatus.isConnected else { return }
+        print("[App] Foreground: glasses not connected, starting the source")
+        startActiveFrameSource()
     }
 
     // MARK: - Frame Source
@@ -318,7 +343,11 @@ class SessionViewModel: ObservableObject {
     private var armTimer: Timer?
     /// The last reply ended with a question, so a follow-up is expected.
     private var lastReplyAsked = false
-    private static let followUpWindow: TimeInterval = 8
+    /// After Ava finishes speaking, the next thing you say is sent without the wake word for this long.
+    private static let followUpWindow: TimeInterval = 25
+    /// Time the last request was sent, for latency logging.
+    private var sentAt: Date?
+    private var lastPointingLog = Date.distantPast
     private static let buttonWindow: TimeInterval = 10
 
     private var wakeMode: Bool { config.listenMode == "wake" }
@@ -337,7 +366,10 @@ class SessionViewModel: ObservableObject {
     }
 
     func startListening(followUp: Bool) {
-        if followUp && wakeMode && lastReplyAsked { arm(for: Self.followUpWindow) }
+        if followUp && wakeMode {
+            print("[Session] Conversation window open for \(Int(Self.followUpWindow)) s (no wake word needed)")
+            arm(for: Self.followUpWindow)
+        }
         startListening()
     }
 
@@ -406,6 +438,7 @@ class SessionViewModel: ObservableObject {
         if let rest = stripped {
             if rest.isEmpty {
                 // Just the wake word: listen for the actual request.
+                print("[Session] Wake word alone heard; listening for the request for \(Int(Self.buttonWindow)) s")
                 speechManager.playEarcon(up: true)
                 arm(for: Self.buttonWindow)
                 return nil
@@ -428,7 +461,16 @@ class SessionViewModel: ObservableObject {
         let pattern = "^\\W*(?:(?:hey|hi|hay|okay|ok|yo)[\\s,]+)?(?:" + variants.joined(separator: "|") + ")\\b[\\s,.!?:;-]*"
         guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
         let ns = text as NSString
-        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else {
+            // "...are you still there, Ava?": the wake word at the END also addresses her.
+            let tail = "[\\s,]+(?:(?:hey|hi|hay|okay|ok|yo)[\\s,]+)?(?:" + variants.joined(separator: "|") + ")\\W*$"
+            if let tre = try? NSRegularExpression(pattern: tail, options: [.caseInsensitive]),
+               let tm = tre.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), tm.range.location > 0 {
+                let head = ns.substring(to: tm.range.location).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !head.isEmpty { return head.prefix(1).uppercased() + head.dropFirst() }
+            }
+            return nil
+        }
         var rest = ns.substring(from: m.range.upperBound).trimmingCharacters(in: .whitespacesAndNewlines)
         if let first = rest.first { rest = first.uppercased() + rest.dropFirst() }
         return rest
@@ -499,7 +541,10 @@ class SessionViewModel: ObservableObject {
                 let addressed = !self.wakeMode || self.armed
                     || Self.stripWakeWord(partial, word: self.config.wakeWord) != nil
                 guard addressed else { return }
-                print("[Session] Pointing words heard, warming camera")
+                if Date().timeIntervalSince(self.lastPointingLog) > 3 {
+                    self.lastPointingLog = Date()
+                    print("[Session] Pointing words heard, warming camera")
+                }
                 Task { await self.rayBanManager.startCamera() }
             }
             .store(in: &cancellables)
@@ -516,7 +561,7 @@ class SessionViewModel: ObservableObject {
                     self.armed = false
                     await self.handleUserSpeech(send)
                 } else {
-                    print("[Session] Heard, not sent (no wake word): \"\(text.prefix(60))\"")
+                    print("[Session] Heard, not sent (not addressed; say \"Hey \(self.config.wakeWord)\" or press the button): \"\(text.prefix(60))\"")
                     self.startListening()
                 }
             }
@@ -564,6 +609,8 @@ class SessionViewModel: ObservableObject {
             return
         }
         isProcessing = true
+        sentAt = Date()
+        print("[Latency] sending: \"\(text.prefix(60))\" (pause threshold \(config.speechPauseThreshold) s)")
         speechManager.playSentEarcon()
         // Safety net: never stay stuck "thinking" (lost reply, hung camera) and ignore the user.
         let requestId = UUID()
