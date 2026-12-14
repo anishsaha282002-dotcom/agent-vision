@@ -1,4 +1,4 @@
-# VisionClaude — Glasses Edition
+# VisionClaude — Glasses Edition (extended fork)
 
 **Talk to Claude through your Meta Ray-Ban glasses. Claude sees what you see and answers in your ear.**
 
@@ -15,7 +15,37 @@ This is a fixed and updated version of [VisionClaude](https://github.com/mrdulas
 
 ---
 
-## What's fixed in this version
+## What's different in this fork
+
+This is a fork of [nathanbolda/visionclaude-glasses](https://github.com/nathanbolda/visionclaude-glasses). On top of it:
+
+**Look and feel**
+- **Liquid Glass UI** (Apple's iOS 26 glass, frosted material on older iOS): tinted glass chat bubbles, header, status pills, message box and mic button.
+- Chat-style screen: the conversation fills the display, with a glasses avatar in the header.
+- **Apple voice pickers** (main and backup voice, with preview). Uses a Premium voice for free if you've downloaded one.
+- The ElevenLabs API key section is back in Settings. Paste a key to use ElevenLabs, clear it to go back to Apple voices.
+
+**Reliability and background use**
+- Starts the glasses connection at launch, keeps retrying, logs what the glasses report, and can force a fresh registration with Meta AI.
+- Takes the microphone back after calls, Siri and alarms, with a watchdog that restarts an idle mic.
+- A 25-second conversation window after any reply, so follow-ups don't need the wake word.
+- Longer default pause (2 s) before a request is sent, and timing lines in the log.
+- Runs in the iOS Simulator (glasses disabled) so the UI can be worked on without hardware.
+
+**Mac side**
+- Security hardening (see [Security notes](#security-notes)).
+- **Start at login** with launchd and tmux ([`always-on/run-mac.sh`](ClaudeVision/always-on/run-mac.sh)).
+- `POST /ask`: send text and get the spoken-style answer back, for Siri Shortcuts or your own apps.
+
+**Beta features** (Settings → Beta, all off by default, one master switch)
+
+On-device speech recognition · quick send · smart pause · quick answers on the phone · brief answers · "one sec" filler · fast first reply · interrupt by talking · Haiku fast model · lock-screen and AirPods controls · offline alert.
+
+These are experiments: most have not been proven on real glasses yet. What each does and what has been checked is in [docs/BETA-FEATURES.md](docs/BETA-FEATURES.md). Ideas not built are in [docs/OPTIMIZATION-EXPLORATION.md](docs/OPTIMIZATION-EXPLORATION.md).
+
+---
+
+## What's fixed compared with the original VisionClaude
 
 - **Works with Meta's current glasses SDK (Wearables Device Access Toolkit 1.1).** The original targeted pre-1.0 versions whose camera API has since been renamed and restructured.
 - **Developer Mode works without registering an app with Meta.** Uses Meta's documented development setup (`MetaAppID` = `0`), so you can test on your own glasses without the Wearables Developer Center.
@@ -28,7 +58,7 @@ This is a fixed and updated version of [VisionClaude](https://github.com/mrdulas
 - **No one else's secrets or settings.** The original repo shipped the author's Claude Code permissions file and MCP config (including a live API key). None of that is here; your own settings live in files git ignores.
 - **Works away from home.** An optional Away Host (your Mac's Tailscale name) is used automatically when the home address can't be reached, and the app reconnects when the phone moves between Wi-Fi and cellular.
 - **Glasses button and wake word.** Press the glasses' capture button once to talk, double-press to talk *and* show Claude what you're looking at, or say "Hey Claude" (any wake word you choose). Chimes tell you when it's listening, when your request was sent, and when it stopped.
-- **Camera only when needed.** The glasses camera stays off until you double-press or say something like "this", "look" or "that lamp", then turns off after 20 seconds. Saves a lot of glasses battery.
+- **Camera only when needed.** The glasses camera stays off until you double-press or say something like "this", "look" or "that lamp", then turns off after 25 seconds. Saves a lot of glasses battery.
 - **Works with the phone locked in your pocket.** The mic stays running between requests, because iOS won't let a locked app turn it back on.
 - **Home Assistant built in (optional).** Plain commands go straight to Home Assistant in about a tenth of a second; "turn off that lamp" goes to Claude with what the glasses see. Replies can be spoken in any Home Assistant voice.
 - **Runs on an always-on server (optional),** so the glasses work with your Mac closed. Templates included.
@@ -43,7 +73,7 @@ This is a fixed and updated version of [VisionClaude](https://github.com/mrdulas
 | **Mac** | Xcode **26.4 or later** (needs macOS 26.2+). Homebrew. |
 | **Claude Code** | Installed and signed in: [claude.com/claude-code](https://claude.com/claude-code) |
 | **iPhone** | iOS 17.2+, plus a USB cable that carries data (not charge-only) |
-| **Glasses** | Ray-Ban Meta (Gen 1 or Gen 2), Ray-Ban Meta Optics, Oakley Meta HSTN or Vanguard, or Meta Ray-Ban Display. Glasses firmware **V130+**, Meta AI app **V292+** (Meta's minimums for SDK 1.1). Only Gen 2 has been tested. |
+| **Glasses** | Ray-Ban Meta (Gen 1 or Gen 2), Ray-Ban Meta Optics, Oakley Meta HSTN or Vanguard, or Meta Ray-Ban Display. Glasses firmware **V130+**, Meta AI app **V292+** (Meta's minimums for SDK 1.1). The upstream author tested Gen 2; this fork has also been run with Meta's Adventurer glasses (connection, buttons and voice). |
 | **Apple ID** | A free one works. See [Free vs paid Apple account](#free-vs-paid-apple-account). |
 
 `setup.sh` installs Bun and XcodeGen for you if they're missing.
@@ -55,8 +85,9 @@ This is a fixed and updated version of [VisionClaude](https://github.com/mrdulas
 ### 1. Mac
 
 ```bash
-git clone https://github.com/nathanbolda/visionclaude-glasses.git
+git clone https://github.com/thebestbradley/visionclaude-glasses.git
 cd visionclaude-glasses
+git checkout feature/ava-glasses-voice-ui   # until it is merged into main
 ./setup.sh
 ```
 
@@ -96,6 +127,17 @@ Your answers go in `ClaudeVision/ios/Config/Local.xcconfig`, which never gets co
 Now look at something and say *"What am I looking at?"*
 
 ---
+
+### Start at login (optional, macOS)
+
+After `./setup.sh` has run once, this starts the glasses session when you log in and restarts it if it stops. It needs `brew install tmux`.
+
+```bash
+sed -e "s|REPO_PATH|$PWD|g" -e "s|HOME_PATH|$HOME|g" ClaudeVision/always-on/com.visionclaude.session.plist.example > ~/Library/LaunchAgents/com.visionclaude.session.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.visionclaude.session.plist
+```
+
+Watch the session with `tmux -L visionclaude attach -t visionclaude`. The script answers Claude Code's development-channel prompt for you, and only that prompt, so use it only with channel code you trust.
 
 ## Away from home
 
@@ -192,8 +234,8 @@ The session runs Claude Sonnet for speed (`--model sonnet` in `run.sh`). It uses
 | Two quick taps | Your request was sent; the answer is on its way. |
 | Falling chime | It stopped listening; nothing was sent. |
 
-- In **Always** listen mode it sends everything you say after a pause of about a second and a half, no wake word.
-- After a reply it stops listening, unless the reply asked you a question: then you have a few seconds to answer without the wake word or a button.
+- In **Always** listen mode it sends everything you say after a pause of about two seconds (adjustable), no wake word.
+- After a reply you have 25 seconds to follow up without the wake word or a button.
 - Saying "this", "look", "see" or "that lamp" turns the camera on by itself, as you say it.
 - You can lock the phone and put it in your pocket.
 - **Tap the phone screen** to interrupt a reply.
@@ -214,7 +256,7 @@ Apple only grants the Hotspot and Wi-Fi Info capabilities that Meta's SDK uses f
 ## Limitations
 
 - **Your Mac has to be on** (unless you [run it on a server](#running-it-on-an-always-on-server)). It must be awake with `./start.sh` running. At home the iPhone needs to be on the same Wi-Fi; away from home it needs Tailscale (see [Away from home](#away-from-home)). Don't expose port 18790 to the internet with port forwarding; the connection itself isn't encrypted.
-- **The app has to be running** (open it once; then you can lock the phone). Force-quitting it stops everything.
+- **The app has to be running** (open it once; then you can lock the phone). Force-quitting it stops everything. iOS lets a background app keep recording but not start recording, so open it again after a restart.
 - **Meta's button access is experimental** (DAT 1.1 Inputs) and may change.
 - **It's a developer setup** built on Meta's developer toolkit and Claude Code's development channels, not an App Store app.
 
@@ -261,6 +303,6 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for details.
 
 ## License and credits
 
-MIT. Based on [VisionClaude](https://github.com/mrdulasolutions/visionclaude) by [@mrdulasolutions](https://github.com/mrdulasolutions). Uses Meta's [Wearables Device Access Toolkit](https://github.com/meta/meta-wearables-dat-ios). By using it you agree to the [Meta Wearables Developer Terms](https://wearables.developer.meta.com/terms) and [Acceptable Use Policy](https://wearables.developer.meta.com/acceptable-use-policy).
+MIT. Forked from [visionclaude-glasses](https://github.com/nathanbolda/visionclaude-glasses) by [@nathanbolda](https://github.com/nathanbolda), which is based on [VisionClaude](https://github.com/mrdulasolutions/visionclaude) by [@mrdulasolutions](https://github.com/mrdulasolutions). Uses Meta's [Wearables Device Access Toolkit](https://github.com/meta/meta-wearables-dat-ios). By using it you agree to the [Meta Wearables Developer Terms](https://wearables.developer.meta.com/terms) and [Acceptable Use Policy](https://wearables.developer.meta.com/acceptable-use-policy).
 
 Not affiliated with, endorsed by, or connected to Anthropic, PBC or Meta Platforms, Inc. Claude is a trademark of Anthropic. Meta and Ray-Ban are trademarks of their owners.
