@@ -892,7 +892,7 @@ final class VoicePreviewer {
 
     func preview(identifier: String, backup: String = "") {
         if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
-        let u = AVSpeechUtterance(string: "Hi, I'm Ava, Bradley's assistant. This is how I sound.")
+        let u = AVSpeechUtterance(string: "Hi, I'm your assistant. This is how I sound.")
         u.voice = AppleVoices.resolve(primary: identifier, backup: backup)
         synth.speak(u)
     }

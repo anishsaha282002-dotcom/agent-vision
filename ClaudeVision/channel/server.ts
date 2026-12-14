@@ -695,7 +695,7 @@ Bun.serve({
         if (!text) return Response.json({ error: 'empty request' }, { status: 400 })
         if (askWaiter) return Response.json({ error: 'busy: another request is being answered' }, { status: 429 })
         const id = nextId()
-        const framed = `[Spoken request via Siri on Bradley's iPhone${body.task ? `, task: ${String(body.task).slice(0, 60)}` : ''}. Reply with the reply tool in one to three short spoken sentences: plain words, no markdown, no lists.]\n${text}`
+        const framed = `[Spoken request via Siri on the user's iPhone${body.task ? `, task: ${String(body.task).slice(0, 60)}` : ''}. Reply with the reply tool in one to three short spoken sentences: plain words, no markdown, no lists.]\n${text}`
         const answer = new Promise<string>((resolve, reject) => {
           const timer = setTimeout(() => { askWaiter = null; reject(new Error('timeout')) }, 55_000)
           askWaiter = { id, resolve, timer }

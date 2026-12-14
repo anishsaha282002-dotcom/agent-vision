@@ -1,4 +1,6 @@
-# VisionClaude — Glasses Edition (extended fork)
+# Agent Vision
+
+*A fork of VisionClaude — Glasses Edition. The iPhone app is still called VisionClaude.*
 
 **Talk to Claude through your Meta Ray-Ban glasses. Claude sees what you see and answers in your ear.**
 
@@ -21,7 +23,7 @@ This is a fork of [nathanbolda/visionclaude-glasses](https://github.com/nathanbo
 
 **Look and feel**
 - **Liquid Glass UI** (Apple's iOS 26 glass, frosted material on older iOS): tinted glass chat bubbles, header, status pills, message box and mic button.
-- Chat-style screen: the conversation fills the display, with a glasses avatar in the header.
+- Chat-style screen: the conversation fills the display, with a glasses avatar in the header. Replies are labelled with your wake word.
 - **Apple voice pickers** (main and backup voice, with preview). Uses a Premium voice for free if you've downloaded one.
 - The ElevenLabs API key section is back in Settings. Paste a key to use ElevenLabs, clear it to go back to Apple voices.
 
@@ -85,9 +87,8 @@ These are experiments: most have not been proven on real glasses yet. What each 
 ### 1. Mac
 
 ```bash
-git clone https://github.com/thebestbradley/visionclaude-glasses.git
-cd visionclaude-glasses
-git checkout feature/ava-glasses-voice-ui   # until it is merged into main
+git clone https://github.com/thebestbradley/agent-vision.git
+cd agent-vision
 ./setup.sh
 ```
 

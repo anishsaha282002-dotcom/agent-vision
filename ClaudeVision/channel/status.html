@@ -1,7 +1,8 @@
 <!doctype html>
 <html><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VisionClaude Channel</title>
+<title>Agent Vision</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%22-6%200%20242%20100%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22lens%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23E87B35%22%20stop-opacity%3D%22.55%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23E87B35%22%20stop-opacity%3D%22.15%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg%20fill%3D%22url%28%23lens%29%22%20stroke%3D%22%23E87B35%22%20stroke-width%3D%2213%22%3E%3Crect%20x%3D%2216%22%20y%3D%2214%22%20width%3D%2292%22%20height%3D%2272%22%20rx%3D%2220%22/%3E%3Crect%20x%3D%22122%22%20y%3D%2214%22%20width%3D%2292%22%20height%3D%2272%22%20rx%3D%2220%22/%3E%3C/g%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23E87B35%22%20stroke-width%3D%2212%22%20stroke-linecap%3D%22round%22%3E%3Cpath%20d%3D%22M108%2034%20Q115%2018%20122%2034%22/%3E%3Cpath%20d%3D%22M16%2028%20L0%2021%22/%3E%3Cpath%20d%3D%22M214%2028%20L230%2021%22/%3E%3C/g%3E%3Ccircle%20cx%3D%2225%22%20cy%3D%2223%22%20r%3D%225%22%20fill%3D%22%23000%22%20fill-opacity%3D%22.7%22/%3E%3C/svg%3E">
 <style>
   @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap');
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -11,6 +12,7 @@
   .container { max-width: 640px; margin: 0 auto; padding: 24px 20px; position: relative; z-index: 1; }
   .ascii-header { text-align: center; margin-bottom: 24px; }
   .ascii-art { color: #E87B35; font-size: 10px; line-height: 1.2; white-space: pre; display: inline-block; text-shadow: 0 0 10px rgba(232,123,53,0.5), 0 0 20px rgba(232,123,53,0.2); }
+  .logo { display: block; margin: 0 auto 14px; filter: drop-shadow(0 0 10px rgba(232,123,53,0.45)); }
   .tagline { color: #E87B35; font-size: 12px; margin-top: 8px; opacity: 0.8; }
   .card { background: #111; border: 1px solid #222; border-radius: 8px; padding: 16px; margin: 12px 0; position: relative; overflow: hidden; }
   .card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: linear-gradient(90deg, transparent, #E87B35, transparent); opacity: 0.3; }
@@ -59,21 +61,22 @@
 <div class="scanline"></div>
 <div class="container">
   <div class="ascii-header">
+    <svg class="logo" viewBox="-6 0 242 100" width="150" aria-label="Agent Vision glasses"><defs><linearGradient id="lens" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E87B35" stop-opacity=".55"/><stop offset="1" stop-color="#E87B35" stop-opacity=".15"/></linearGradient></defs><g fill="url(#lens)" stroke="#E87B35" stroke-width="13"><rect x="16" y="14" width="92" height="72" rx="20"/><rect x="122" y="14" width="92" height="72" rx="20"/></g><g fill="none" stroke="#E87B35" stroke-width="12" stroke-linecap="round"><path d="M108 34 Q115 18 122 34"/><path d="M16 28 L0 21"/><path d="M214 28 L230 21"/></g><circle cx="25" cy="23" r="5" fill="#000" fill-opacity=".7"/></svg><br>
     <pre class="ascii-art glow">
+ █████╗   ██████╗  ███████╗ ███╗   ██╗ ████████╗
+██╔══██╗ ██╔════╝  ██╔════╝ ████╗  ██║ ╚══██╔══╝
+███████║ ██║  ███╗ █████╗   ██╔██╗ ██║    ██║
+██╔══██║ ██║   ██║ ██╔══╝   ██║╚██╗██║    ██║
+██║  ██║ ╚██████╔╝ ███████╗ ██║ ╚████║    ██║
+╚═╝  ╚═╝  ╚═════╝  ╚══════╝ ╚═╝  ╚═══╝    ╚═╝
+
 ██╗   ██╗ ██╗ ███████╗ ██╗  ██████╗  ███╗   ██╗
 ██║   ██║ ██║ ██╔════╝ ██║ ██╔═══██╗ ████╗  ██║
 ██║   ██║ ██║ ███████╗ ██║ ██║   ██║ ██╔██╗ ██║
 ╚██╗ ██╔╝ ██║ ╚════██║ ██║ ██║   ██║ ██║╚██╗██║
  ╚████╔╝  ██║ ███████║ ██║ ╚██████╔╝ ██║ ╚████║
-  ╚═══╝   ╚═╝ ╚══════╝ ╚═╝  ╚═════╝  ╚═╝  ╚═══╝
-
- ██████╗██╗      █████╗ ██╗   ██╗██████╗ ███████╗
-██╔════╝██║     ██╔══██╗██║   ██║██╔══██╗██╔════╝
-██║     ██║     ███████║██║   ██║██║  ██║█████╗
-██║     ██║     ██╔══██║██║   ██║██║  ██║██╔══╝
-╚██████╗███████╗██║  ██║╚██████╔╝██████╔╝███████╗
- ╚═════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚══════╝</pre>
-    <div class="tagline">[ Let Claude see the world through your eyes ]</div>
+  ╚═══╝   ╚═╝ ╚══════╝ ╚═╝  ╚═════╝  ╚═╝  ╚═══╝</pre>
+    <div class="tagline">[ Let your agent see the world through your eyes ]</div>
   </div>
 
   <div class="card">
@@ -160,8 +163,8 @@
   </div>
 
   <div class="footer">
-    <a href="https://github.com/nathanbolda/visionclaude-glasses">github.com/nathanbolda/visionclaude-glasses</a> · <a href="https://github.com/nathanbolda/visionclaude-glasses/issues">Report Issue</a><br>
-    Glasses edition of <a href="https://github.com/mrdulasolutions/visionclaude">VisionClaude</a> by <a href="https://github.com/mrdulasolutions">@mrdulasolutions</a><br>
+    <a href="https://github.com/thebestbradley/agent-vision">github.com/thebestbradley/agent-vision</a><br>
+    Forked from <a href="https://github.com/nathanbolda/visionclaude-glasses">visionclaude-glasses</a> by <a href="https://github.com/nathanbolda">@nathanbolda</a>, a glasses edition of <a href="https://github.com/mrdulasolutions/visionclaude">VisionClaude</a> by <a href="https://github.com/mrdulasolutions">@mrdulasolutions</a><br>
     <span style="color:#222;font-size:9px;">Not affiliated with Anthropic, Meta, or ElevenLabs</span>
   </div>
 </div>

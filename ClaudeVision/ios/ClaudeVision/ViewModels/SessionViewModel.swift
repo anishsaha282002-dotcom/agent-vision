@@ -85,7 +85,7 @@ class SessionViewModel: ObservableObject {
         #if DEBUG
         if CommandLine.arguments.contains("-demoTranscript") {
             transcript = [
-                TranscriptMessage(role: .user, text: "Hey Ava, what's on my calendar this afternoon?"),
+                TranscriptMessage(role: .user, text: "What's on my calendar this afternoon?"),
                 TranscriptMessage(role: .assistant, text: "You've got the design review at 2, then a free block until your 4:30 call."),
                 TranscriptMessage(role: .user, text: "Remind me to send the invoice before that."),
                 TranscriptMessage(role: .assistant, text: "Done. I'll remind you at 4 so it goes out before the call."),
@@ -148,7 +148,10 @@ class SessionViewModel: ObservableObject {
         speechManager.betaBargeIn = config.beta.useBargeIn
         applyStayAlive()
         if config.beta.useDisconnectAlerts { BackgroundKeeper.shared.requestNotificationPermission() }
-        if config.beta.useQuickAnswers, #available(iOS 26.0, *) { LocalAnswerer.prewarm() }
+        if config.beta.useQuickAnswers, #available(iOS 26.0, *) {
+            LocalAnswerer.assistantName = config.assistantName
+            LocalAnswerer.prewarm()
+        }
         syncBetaModel()
     }
 
@@ -199,8 +202,7 @@ class SessionViewModel: ObservableObject {
 
     private func updateNowPlaying() {
         guard config.beta.useStayAlive, isConnected else { return }
-        let name = config.wakeWord.isEmpty ? "Assistant" : config.wakeWord.capitalized
-        BackgroundKeeper.shared.setNowPlaying(title: name, status: state.rawValue)
+        BackgroundKeeper.shared.setNowPlaying(title: config.assistantName, status: state.rawValue)
     }
 
     // MARK: BETA acknowledgement

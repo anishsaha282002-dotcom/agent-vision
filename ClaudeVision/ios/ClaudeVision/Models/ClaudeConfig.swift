@@ -27,6 +27,8 @@ struct ClaudeConfig: Codable {
     /// a quick follow-up to a reply.
     var listenMode: String = "always"
     var wakeWord: String = "Claude"
+    /// What the assistant is called on screen: the wake word, capitalised.
+    var assistantName: String { wakeWord.isEmpty ? "Assistant" : wakeWord.capitalized }
     /// Apple (on-device) voices for spoken replies, by AVSpeechSynthesisVoice identifier.
     /// Defaults: Ava (Premium), backup Ava (Enhanced). Blank = automatic: the best installed English voice.
     /// The backup is used when the main voice is no longer installed.

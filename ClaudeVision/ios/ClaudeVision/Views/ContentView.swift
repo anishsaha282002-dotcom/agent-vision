@@ -58,7 +58,7 @@ struct ContentView: View {
                 if viewModel.transcript.isEmpty {
                     Spacer()
                 } else {
-                    TranscriptView(messages: viewModel.transcript)
+                    TranscriptView(messages: viewModel.transcript, assistantName: viewModel.config.assistantName)
                         .frame(maxHeight: .infinity)
                         .padding(.horizontal, 12)
                         .padding(.top, 8)
@@ -201,7 +201,7 @@ struct ContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.config.wakeWord.isEmpty ? "Assistant" : viewModel.config.wakeWord.capitalized)
+                Text(viewModel.config.assistantName)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                 Text(headerSubtitle)

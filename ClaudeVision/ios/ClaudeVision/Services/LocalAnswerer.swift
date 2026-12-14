@@ -36,9 +36,12 @@ enum LocalAnswerer {
         }
     }
 
+    /// The name the on-device model answers as (the wake word).
+    static var assistantName = "Assistant"
+
     private static func makeSession() -> LanguageModelSession {
         LanguageModelSession(instructions: """
-            You are Ava, a voice assistant on smart glasses. If the request is a greeting, thanks, small talk, \
+            You are \(assistantName), a voice assistant on smart glasses. If the request is a greeting, thanks, small talk, \
             simple math, or a well-known fact you are certain of, answer in one short spoken sentence, plain \
             words, no lists. For anything else, or if you are at all unsure, reply with exactly: PASS
             """)

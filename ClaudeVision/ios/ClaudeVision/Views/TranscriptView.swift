@@ -2,6 +2,8 @@ import SwiftUI
 
 struct TranscriptView: View {
     let messages: [TranscriptMessage]
+    /// Shown above replies: the wake word, so it matches whatever you call your assistant.
+    var assistantName: String = "Assistant"
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -9,7 +11,7 @@ struct TranscriptView: View {
                 GlassGroup(spacing: 14) {
                     LazyVStack(spacing: 8) {
                         ForEach(messages) { message in
-                            MessageBubble(message: message)
+                            MessageBubble(message: message, assistantName: assistantName)
                                 .id(message.id)
                         }
                     }
@@ -30,6 +32,7 @@ struct TranscriptView: View {
 
 struct MessageBubble: View {
     let message: TranscriptMessage
+    var assistantName: String = "Assistant"
 
     private var isUser: Bool { message.role == .user }
 
@@ -49,7 +52,7 @@ struct MessageBubble: View {
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                 // Role label
-                Text(isUser ? "You" : "Ava")
+                Text(isUser ? "You" : assistantName)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(isUser ? Color.white.opacity(0.8) : Color.cyan)
                     .textCase(.uppercase)
