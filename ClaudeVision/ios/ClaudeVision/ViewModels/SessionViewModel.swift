@@ -69,6 +69,10 @@ class SessionViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init(config: ClaudeConfig = ClaudeConfig.load()) {
+        var config = config
+        #if DEBUG && targetEnvironment(simulator)
+        TestHooks.apply(to: &config)
+        #endif
         self.config = config
         self.bridge = ClaudeBridge(config: config)
         setupBindings()
@@ -125,6 +129,10 @@ class SessionViewModel: ObservableObject {
         bridge.$mode
             .receive(on: RunLoop.main)
             .assign(to: &$connectionMode)
+
+        #if DEBUG && targetEnvironment(simulator)
+        TestHooks.autoSend(self)
+        #endif
 
         // activeFrameSource's didSet does not run for its initial value, so nothing
         // started the glasses at launch. Start the chosen source explicitly.
@@ -412,6 +420,7 @@ class SessionViewModel: ObservableObject {
 
     /// The app came to the foreground: make sure the glasses source is trying to connect.
     func appBecameActive() {
+        bridge.reconnectIfNeeded()
         guard activeFrameSource == .rayBan, !rayBanManager.connectionStatus.isConnected else { return }
         print("[App] Foreground: glasses not connected, starting the source")
         startActiveFrameSource()
@@ -488,6 +497,8 @@ class SessionViewModel: ObservableObject {
     /// (after the wake word alone, a glasses button press, or a reply that asked a question).
     private var armed = false
     private var micRetryPending = false
+    private var lastListenStart = Date.distantPast
+    private var quickRecognitionEnds = 0
     private var micFailures = 0
     private var currentRequestId: UUID?
     private var armTimer: Timer?
@@ -633,6 +644,7 @@ class SessionViewModel: ObservableObject {
         do {
             speechManager.contextualStrings = ["Hey \(config.wakeWord)", config.wakeWord]
             try speechManager.startListening()
+            lastListenStart = Date()
             if micFailures > 0 { print("[Session] Mic back after \(micFailures) failed starts") }
             micFailures = 0
             state = (wakeMode && !armed) ? .standby : .listening
@@ -722,7 +734,11 @@ class SessionViewModel: ObservableObject {
                 guard let self, self.isConnected, !self.isProcessing,
                       !self.speechManager.isSpeaking,
                       self.state == .standby || self.state == .listening else { return }
-                try? await Task.sleep(nanoseconds: 300_000_000)
+                // A recognizer that dies right after starting would otherwise restart 3x a second forever.
+                self.quickRecognitionEnds = Date().timeIntervalSince(self.lastListenStart) < 3 ? self.quickRecognitionEnds + 1 : 0
+                let delay = self.quickRecognitionEnds < 3 ? 0.3 : min(Double(self.quickRecognitionEnds), 15)
+                if self.quickRecognitionEnds == 3 { print("[Session] Recognizer keeps stopping at once; backing off") }
+                try? await Task.sleep(for: .seconds(delay))
                 guard !self.speechManager.isListening, !self.speechManager.isSpeaking else { return }
                 self.startListening()
             }

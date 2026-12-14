@@ -22,7 +22,7 @@ Log lines to look for (Documents/visionclaude.log): `[Beta] active: ...`, `[Beta
 | Brief spoken answers | Appends a one-line voice hint asking Claude for 1-2 sentences. | wiring only |
 | Say "one sec" when Claude is slow | After 5 s with no reply, speaks a short filler. | wiring only |
 | Fast first reply | Hint asks Claude to reply twice: short acknowledgement, then the answer. Apple TTS queue now ends "speaking" only after the last utterance. | wiring only |
-| Interrupt by talking | Voice-processing (echo-cancelled) mic + 0.4 s sustained-energy detector while Ava speaks; the last ~1 s of audio is replayed into the new recognition so the start of your sentence isn't lost. | detector unit tests; **needs a real device** |
+| Interrupt by talking | 0.4 s sustained-energy detector while a reply plays; only arms with a headset or glasses mic (no echo cancellation on the phone speaker). The last ~1 s of audio is replayed into the new recognition. | detector unit tests; **needs a real device** |
 | Lock screen & AirPods control | Silent looping audio (keeps the app from being suspended), Now Playing card, play/pause remote commands act as the talk button. | builds; **needs a real device** |
 | Offline alert | Time-sensitive local notification if the Mac connection drops while the app is backgrounded. | builds |
 
@@ -51,3 +51,8 @@ when there is no camera picture so the glass has something to refract.
 - SpeechAnalyzer: transcribed a synthesized sentence with live partial results and punctuation; first start 0.1-4 s.
 - On-device model, warm: about 1-1.8 s per answer; cold/loaded: often over the 3 s limit and then correctly hands off to Claude.
 - Not built: local TTS (Kokoro / Qwen3-TTS via MLX). Needs a package dependency and a real device; kept out so the base build can't break.
+
+## Testing without a live session
+`bun ClaudeVision/tools/test-rig.ts` runs the real channel server on 127.0.0.1:18795 with a temporary HOME and
+plays Claude's part. A simulator build of the app reads `VC_HOST`, `VC_PORT`, `VC_TOKEN_FILE`, `VC_BETA` and
+`VC_SEND` (see the header of the rig). These hooks are compiled only into DEBUG simulator builds.

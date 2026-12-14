@@ -32,7 +32,8 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     @Published var activeRoute: String = "home"
     private var conversationId: String?
     private var reconnectAttempts = 0
-    private let maxReconnectAttempts = 8
+    private let fastReconnectAttempts = 8
+    private let slowReconnectDelay: TimeInterval = 30
     private var isManualDisconnect = false
     private var reconnectPending = false
     private let pathMonitor = NWPathMonitor()
@@ -163,6 +164,14 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         self.webSocket = task
         task.resume()
         receiveMessage(on: task)
+    }
+
+    /// The app came to the front: if we're offline, try right now instead of waiting.
+    func reconnectIfNeeded() {
+        guard !isManualDisconnect, !isConnected, webSocket != nil else { return }
+        print("[Bridge] Not connected; reconnecting now")
+        reconnectAttempts = 0
+        openWebSocket()
     }
 
     func disconnect() {
@@ -380,13 +389,14 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
     private func attemptReconnect() {
         guard !reconnectPending else { return }  // receive failure and close both report the same drop
-        guard !isManualDisconnect, reconnectAttempts < maxReconnectAttempts else {
-            print("[Bridge] Giving up reconnection after \(reconnectAttempts) attempts")
-            return
-        }
+        guard !isManualDisconnect else { return }
+        // Never give up: a sleeping Mac or a dead spot must not leave the app offline for good.
         reconnectAttempts += 1
-        let delay = min(Double(reconnectAttempts) * 2.0, 10.0)
-        print("[Bridge] Reconnecting in \(delay)s (attempt \(reconnectAttempts))")
+        let delay = reconnectAttempts <= fastReconnectAttempts
+            ? min(Double(reconnectAttempts) * 2.0, 10.0) : slowReconnectDelay
+        if reconnectAttempts <= fastReconnectAttempts || reconnectAttempts % 10 == 0 {
+            print("[Bridge] Reconnecting in \(delay)s (attempt \(reconnectAttempts))")
+        }
         reconnectPending = true
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }

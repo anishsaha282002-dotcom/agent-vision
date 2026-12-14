@@ -159,14 +159,8 @@ class SpeechManager: NSObject, ObservableObject {
     var betaOnDeviceSTT = false
     var betaQuickSend = false
     var betaSmartPause = false
-    /// Interrupt-by-talking: echo cancellation on the mic and voice detection while Ava speaks.
-    var betaBargeIn = false {
-        didSet {
-            guard oldValue != betaBargeIn else { return }
-            updateBargeGate()
-            if micRunning { micRunning = false; try? startMic() }   // voice processing can only change with the engine stopped
-        }
-    }
+    /// Interrupt-by-talking: voice detection while Ava speaks, only with a headset or glasses mic.
+    var betaBargeIn = false { didSet { if oldValue != betaBargeIn { updateBargeGate() } } }
     /// Called when the user starts talking over a reply.
     var onBargeIn: (() -> Void)?
     private nonisolated(unsafe) var bargeActive = false
@@ -203,8 +197,11 @@ class SpeechManager: NSObject, ObservableObject {
             let voice = ElevenLabsVoice.voice(for: elevenLabsVoiceId)
             print("[Speech] ElevenLabs TTS configured (voice: \(voice.name))")
         } else {
+            if elevenLabsClient != nil || !loggedNoKey {
+                print("[Speech] No ElevenLabs key — using Apple TTS fallback")
+                loggedNoKey = true
+            }
             elevenLabsClient = nil
-            print("[Speech] No ElevenLabs key — using Apple TTS fallback")
         }
     }
 
@@ -220,7 +217,10 @@ class SpeechManager: NSObject, ObservableObject {
         appleBackupVoiceId = backup
     }
 
+    private var loggedNoKey = false
+
     func setVoice(_ voiceId: String) {
+        guard voiceId != elevenLabsVoiceId else { return }
         elevenLabsVoiceId = voiceId
         let voice = ElevenLabsVoice.voice(for: voiceId)
         print("[Speech] Voice changed to: \(voice.name)")
@@ -249,6 +249,8 @@ class SpeechManager: NSObject, ObservableObject {
     /// What was heard before Apple's recognizer ended or finalized mid-request. Kept so a
     /// request isn't cut off: only a real pause (pauseThreshold of silence) ends it.
     private var carried = ""
+    private var lastEndingCode = 0
+    private var sameEndings = 0
 
     func startListening() throws {
         if isSpeaking { stopSpeaking() }
@@ -294,7 +296,10 @@ class SpeechManager: NSObject, ObservableObject {
                 }
                 if let error {
                     let ns = error as NSError
-                    print("[Speech] Recognition ended: \(ns.domain) \(ns.code)")
+                    // Log the first of a run of identical errors, then every 20th.
+                    self.sameEndings = self.lastEndingCode == ns.code ? self.sameEndings + 1 : 0
+                    self.lastEndingCode = ns.code
+                    if self.sameEndings % 20 == 0 { print("[Speech] Recognition ended: \(ns.domain) \(ns.code) (x\(self.sameEndings + 1))") }
                     if !self.transcribedText.trimmingCharacters(in: .whitespaces).isEmpty {
                         // Mid-request: keep what was said and keep listening.
                         self.continueAfterRecognizerStopped(reason: "error \(ns.code)")
@@ -327,11 +332,6 @@ class SpeechManager: NSObject, ObservableObject {
         audioEngine.reset()
 
         let inputNode = audioEngine.inputNode
-        // Echo cancellation (needed so Ava's own voice isn't mistaken for you). Only changeable while stopped.
-        if inputNode.isVoiceProcessingEnabled != betaBargeIn {
-            do { try inputNode.setVoiceProcessingEnabled(betaBargeIn) }
-            catch { print("[Beta] Voice processing \(betaBargeIn ? "on" : "off") failed: \(error.localizedDescription)") }
-        }
         // The node's actual format follows the route (iPhone mic 48 kHz, glasses HFP 16 kHz).
         let recordingFormat = inputNode.outputFormat(forBus: 0)
         guard recordingFormat.channelCount > 0, recordingFormat.sampleRate > 0 else {
@@ -344,7 +344,18 @@ class SpeechManager: NSObject, ObservableObject {
             self?.bargeCheck(buffer)
         }
         audioEngine.prepare()
-        try audioEngine.start()
+        do {
+            try audioEngine.start()
+        } catch {
+            // Never let an experiment leave the app deaf: drop the keep-alive sound and try once more.
+            guard BackgroundKeeper.shared.isKeepingAlive else { throw error }
+            print("[Speech] Mic start failed with keep-alive audio playing; stopping it and retrying")
+            BackgroundKeeper.shared.stopKeepAlive()
+            audioEngine.prepare()
+            try audioEngine.start()
+            print("[Speech] Mic started once keep-alive was off")
+            BackgroundKeeper.shared.startKeepAlive()
+        }
         micRunning = true
         watchEngine()
         print("[Speech] Mic on (\(recordingFormat.sampleRate) Hz)")
@@ -518,7 +529,8 @@ class SpeechManager: NSObject, ObservableObject {
 
     private func updateBargeGate() {
         bargeLock.lock()
-        bargeActive = betaBargeIn && isSpeaking
+        // Without echo cancellation the phone speaker would trigger it, so require a headset/glasses mic.
+        bargeActive = betaBargeIn && isSpeaking && AudioSessionManager.shared.hasGlassesMic
         bargeDetector.reset()
         bargeRing.removeAll()
         bargeLock.unlock()

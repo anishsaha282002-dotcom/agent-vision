@@ -21,8 +21,22 @@ enum LocalAnswerer {
     static func eligible(_ text: String) -> Bool {
         let t = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, t.split(separator: " ").count <= maxWords else { return false }
-        return !mustAskClaude.contains { t.contains($0) }
+        guard !mustAskClaude.contains(where: { t.contains($0) }) else { return false }
+        // Only try the on-device model for the kinds of thing it is meant for; anything else
+        // would just add its thinking time before Claude gets the request.
+        let words = t.split { !$0.isLetter && $0 != "'" }.map(String.init)
+        var head = words[...]
+        if head.first == "hey" || head.first == "ok" || head.first == "okay" { head = head.dropFirst() }
+        if head.first == assistantName.lowercased() { head = head.dropFirst() }
+        let opening = head.joined(separator: " ")
+        return opening.isEmpty || easyOpenings.contains { opening == $0 || opening.hasPrefix($0 + " ") }
     }
+
+    private static let easyOpenings = [
+        "hi", "hello", "thanks", "thank you", "good morning", "good afternoon", "good evening", "good night",
+        "how are you", "how's it going", "what's up", "what is", "what's", "who is", "who was", "who wrote",
+        "how many", "how much is", "convert", "what does", "define", "spell",
+    ]
 
     static var modelAvailable: Bool {
         if case .available = SystemLanguageModel.default.availability { return true }

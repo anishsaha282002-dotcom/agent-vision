@@ -53,6 +53,9 @@ struct ClaudeConfig: Codable {
     /// False when the host is blank or points at the phone itself (localhost),
     /// which can never reach the Mac.
     static func isUsable(_ cleaned: String) -> Bool {
+        #if targetEnvironment(simulator)
+        if cleaned == "127.0.0.1" { return true }   // the Mac itself, for tools/test-rig.ts
+        #endif
         let loopback: Set<String> = ["", "localhost", "127.0.0.1", "::1", "0.0.0.0"]
         return !loopback.contains(cleaned.lowercased())
     }

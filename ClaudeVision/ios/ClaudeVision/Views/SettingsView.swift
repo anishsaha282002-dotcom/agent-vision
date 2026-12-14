@@ -709,7 +709,7 @@ struct SettingsView: View {
                 betaToggle("Brief spoken answers", "Asks Claude to keep spoken answers to one or two sentences, so replies start and finish sooner. Adds a short line to what's sent.", "text.badge.minus", $config.beta.briefAnswers)
                 betaToggle("Say \"one sec\" when Claude is slow", "If there's no reply after 5 seconds, Ava says a short filler so it never feels dead.", "hourglass", $config.beta.acknowledge)
                 betaToggle("Fast first reply", "Claude answers in two steps: a quick spoken acknowledgement, then the full answer. Adds a short line to what's sent.", "bubble.left.and.bubble.right.fill", $config.beta.fastFirstReply)
-                betaToggle("Interrupt by talking", "Talk over Ava to stop her and take your turn. Uses echo cancellation; best tested on the glasses.", "hand.raised.fill", $config.beta.bargeIn)
+                betaToggle("Interrupt by talking", "Talk over a reply to stop it and take your turn. Works only with the glasses or a headset mic.", "hand.raised.fill", $config.beta.bargeIn)
                 betaToggle("Lock screen & AirPods control", "Plays inaudible audio so iOS keeps the app running, and shows a lock-screen card. An AirPods or headset button press acts like the talk button.", "lock.iphone", $config.beta.stayAlive)
                 betaToggle("Offline alert", "Sends a notification if the connection to your Mac drops while the app isn't open. Asks for notification permission.", "bell.badge.fill", $config.beta.disconnectAlerts)
 
