@@ -79,6 +79,10 @@
 		<string>_http._tcp</string>
 		<string>$(VC_WIFI_BONJOUR_SERVICE)</string>
 	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Agent Vision reads your calendar on this iPhone to offer meeting notes just before a meeting starts. Calendar details never leave the phone.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Agent Vision adds reminders you ask for ("remind me to ...") and the action items from your meeting notes to the Reminders app, and can show them in your daily note.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>VisionClaude needs camera access to capture frames for Claude's visual analysis.</string>
 	<key>NSLocalNetworkUsageDescription</key>

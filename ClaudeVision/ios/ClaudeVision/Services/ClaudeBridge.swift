@@ -409,6 +409,45 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         print("[Bridge] Uploaded \(source) image (\(image.count / 1024)KB)")
     }
 
+    /// POSTs JSON to the channel server (notes). Throws unless it answers 200.
+    func postJSON(_ path: String, _ body: Data) async throws {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = body
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let why = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw ClaudeBridgeError.serverError(statusCode: status, message: why ?? "Could not save the note")
+        }
+    }
+
+    /// The folder notes are saved to on the Mac, or nil if it can't be read.
+    func notesFolder() async -> String? {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("notes"))
+        request.timeoutInterval = 8
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["dir"] as? String
+    }
+
+    /// Chooses the folder on the Mac. Returns an error message, or nil when it was accepted.
+    func setNotesFolder(_ dir: String) async -> String? {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("notes/config"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 8
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["dir": dir])
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return "Can't reach your Mac." }
+        if (response as? HTTPURLResponse)?.statusCode == 200 { return nil }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? "The Mac refused that folder."
+    }
+
     /// Sends a message with any number of pictures and files (multipart, one part per file).
     func uploadFiles(text: String, files: [ChatAttachment], source: String = "iphone") async throws {
         var request = URLRequest(url: config.baseURL.appendingPathComponent("upload"))

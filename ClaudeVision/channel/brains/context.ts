@@ -25,6 +25,14 @@ export class Journal {
     return turns
   }
 
+  /** Forget the last thing the user said (speech that turned out not to be meant for the assistant). */
+  dropLastUser(): void {
+    const turns = this.all()
+    if (turns.length && turns[turns.length - 1].role === 'user') {
+      try { writeFileSync(this.file, turns.slice(0, -1).map(t => JSON.stringify(t)).join('\n') + (turns.length > 1 ? '\n' : ''), { mode: 0o600 }) } catch {}
+    }
+  }
+
   add(turn: Turn): void {
     try {
       appendFileSync(this.file, JSON.stringify({ ...turn, text: turn.text.slice(0, 2000) }) + '\n', { mode: 0o600 })

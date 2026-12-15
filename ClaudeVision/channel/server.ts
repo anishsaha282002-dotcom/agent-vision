@@ -21,6 +21,8 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
+import { Notes } from './notes'
+import { appleNotesBody, copyToAppleNotes } from './applenotes'
 import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync, readdirSync, unlinkSync, chmodSync, realpathSync, appendFileSync, renameSync } from 'fs'
 import { createHmac, timingSafeEqual } from 'crypto'
 import { homedir, networkInterfaces, hostname as osHostname } from 'os'
@@ -48,6 +50,7 @@ let lastImageAt = 0
 // Optional: "save this" / "content idea" captures into a notes folder (e.g. an Obsidian vault).
 // save_capture exists when either target is set. Photos go to CAPTURE_PHOTO_DIR.
 const CAPTURE_INBOX_DIR = process.env.VISIONCLAUDE_CAPTURE_INBOX_DIR || ''   // one note per capture
+const notes = new Notes(STATE_DIR, process.env.VISIONCLAUDE_NOTES_DIR || CAPTURE_INBOX_DIR)
 const CAPTURE_IDEAS_FILE = process.env.VISIONCLAUDE_CAPTURE_IDEAS_FILE || '' // content ideas, one bullet each
 const CAPTURE_PHOTO_DIR = process.env.VISIONCLAUDE_CAPTURE_PHOTO_DIR || CAPTURE_INBOX_DIR
 const LOCAL_TZ = process.env.VISIONCLAUDE_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -916,6 +919,55 @@ Bun.serve({
       } catch {
         return new Response('Status page not found', { status: 500 })
       }
+    }
+
+    // ── Notes from the phone: quick notes and finished meeting notes (text only) ──
+    if (url.pathname === '/notes' && req.method === 'GET') {
+      if (!checkAuth(req)) return unauthorized()
+      return Response.json({ dir: notes.dir })
+    }
+    if (url.pathname === '/notes/config' && req.method === 'POST') {
+      if (!checkAuth(req)) return unauthorized()
+      const body = await req.json().catch(() => ({})) as { dir?: string }
+      const why = notes.setDir(String(body.dir ?? ''))
+      if (why) return Response.json({ error: why }, { status: 400 })
+      log(`📝 notes folder set`)
+      return Response.json({ dir: notes.dir })
+    }
+    if (url.pathname === '/note' && req.method === 'POST') {
+      if (!checkAuth(req)) return unauthorized()
+      try {
+        const body = await req.json() as { text?: string }
+        const file = notes.quick(String(body.text ?? ''))
+        log(`📝 quick note saved (${file.split('/').slice(-2).join('/')})`)
+        return Response.json({ ok: true, file })
+      } catch (e) { return Response.json({ error: e instanceof Error ? e.message : 'could not save' }, { status: 400 }) }
+    }
+    if (url.pathname === '/daily' && req.method === 'POST') {
+      if (!checkAuth(req)) return unauthorized()
+      try {
+        const file = notes.daily(await req.json())
+        return Response.json({ ok: true, file })
+      } catch (e) { return Response.json({ error: e instanceof Error ? e.message : 'could not save' }, { status: 400 }) }
+    }
+    if (url.pathname === '/meeting' && req.method === 'POST') {
+      if (!checkAuth(req)) return unauthorized()
+      try {
+        const body = await req.json() as any
+        const file = notes.meeting(body)
+        log(`📝 meeting notes saved (${file.split('/').slice(-2).join('/')})`)
+        let appleNotes = ''
+        if (body.appleNotes === true) {
+          // The saved (cleaned) note is what gets copied, so redaction applies here too.
+          const saved = readFileSync(file, 'utf8')
+          const section = (name: string) => saved.split(`## ${name}\n`)[1]?.split('\n## ')[0].split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).replace(/^\[ \] /, '')) ?? []
+          const summary = saved.split(/^# .*$/m)[1]?.split('\n## ')[0].trim() ?? ''
+          const title = saved.match(/^# (.*)$/m)?.[1] ?? 'Meeting notes'
+          appleNotes = await copyToAppleNotes(title, appleNotesBody({ title, summary, decisions: section('Decisions'), actionItems: section('Action items'), openQuestions: section('Open questions') }))
+          log(appleNotes ? `📝 Apple Notes copy failed: ${appleNotes}` : '📝 copied to Apple Notes')
+        }
+        return Response.json({ ok: true, file, ...(body.appleNotes === true ? { appleNotes: appleNotes || 'ok' } : {}) })
+      } catch (e) { return Response.json({ error: e instanceof Error ? e.message : 'could not save' }, { status: 400 }) }
     }
 
     return new Response('404', { status: 404 })

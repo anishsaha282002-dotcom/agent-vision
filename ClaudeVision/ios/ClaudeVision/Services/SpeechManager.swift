@@ -269,6 +269,7 @@ class SpeechManager: NSObject, ObservableObject {
         }
         isListening = true
         transcribedText = ""
+        resetUtteranceLevel()
     }
 
     private func beginRecognition() {
@@ -597,6 +598,20 @@ class SpeechManager: NSObject, ObservableObject {
         let level = Self.rms(buffer)
         let now = ProcessInfo.processInfo.systemUptime
         voiceLock.lock(); voice.feed(rms: level, now: now); voiceLock.unlock()
+    }
+
+    /// How loud the current speech was (average of the voiced buffers), or nil if there was too little.
+    func utteranceLevel() -> Float? {
+        voiceLock.lock(); defer { voiceLock.unlock() }
+        return voice.utteranceLevel
+    }
+    /// How loud the room is when nobody is speaking (0...1 loudness).
+    func roomNoise() -> Float {
+        voiceLock.lock(); defer { voiceLock.unlock() }
+        return voice.noiseFloor
+    }
+    func resetUtteranceLevel() {
+        voiceLock.lock(); voice.resetUtterance(); voiceLock.unlock()
     }
 
     private func quietSeconds() -> TimeInterval {

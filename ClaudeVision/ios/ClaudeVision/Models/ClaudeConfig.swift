@@ -41,8 +41,17 @@ struct ClaudeConfig: Codable {
     /// a quick follow-up to a reply.
     var listenMode: String = "always"
     var wakeWord: String = "Claude"
-    /// What the assistant is called on screen: the wake word, capitalised.
-    var assistantName: String { wakeWord.isEmpty ? "Assistant" : wakeWord.capitalized }
+    /// Background voices: ignore distant speech, let the assistant stay silent when it isn't addressed.
+    var listening = ListeningSettings()
+    /// Quick notes and meeting notes.
+    var notes = NotesSettings()
+    /// What the assistant is called on screen. Empty: the wake word, capitalised.
+    var agentName: String = ""
+    var assistantName: String {
+        let own = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !own.isEmpty { return own }
+        return wakeWord.isEmpty ? "Assistant" : wakeWord.capitalized
+    }
     /// Apple (on-device) voices for spoken replies, by AVSpeechSynthesisVoice identifier.
     /// Defaults: Ava (Premium), backup Ava (Enhanced). Blank = automatic: the best installed English voice.
     /// The backup is used when the main voice is no longer installed.
@@ -213,7 +222,7 @@ extension ClaudeConfig {
         case gatewayHost, gatewayPort, videoFrameInterval, videoJPEGQuality, speechPauseThreshold
         case elevenLabsAPIKey, elevenLabsVoiceId, channelToken, awayHost
         case homeAssistantURL, homeAssistantFirst, filmingMode, homeAssistantVoice, listenMode, wakeWord
-        case appleVoiceId, appleBackupVoiceId, beta, ttsProvider, brainProvider, brainTier
+        case appleVoiceId, appleBackupVoiceId, beta, ttsProvider, brainProvider, brainTier, listening, agentName, notes
     }
 
     func encode(to encoder: Encoder) throws {
@@ -234,6 +243,9 @@ extension ClaudeConfig {
         try c.encode(appleVoiceId, forKey: .appleVoiceId)
         try c.encode(appleBackupVoiceId, forKey: .appleBackupVoiceId)
         try c.encode(beta, forKey: .beta)
+        try c.encode(listening, forKey: .listening)
+        try c.encode(agentName, forKey: .agentName)
+        try c.encode(notes, forKey: .notes)
         try c.encode(ttsProvider, forKey: .ttsProvider)
         try c.encode(brainProvider, forKey: .brainProvider)
         try c.encode(brainTier, forKey: .brainTier)
@@ -266,6 +278,9 @@ extension ClaudeConfig {
         appleVoiceId = try c.decodeIfPresent(String.self, forKey: .appleVoiceId) ?? appleVoiceId
         appleBackupVoiceId = try c.decodeIfPresent(String.self, forKey: .appleBackupVoiceId) ?? appleBackupVoiceId
         beta = try c.decodeIfPresent(BetaFeatures.self, forKey: .beta) ?? beta
+        listening = try c.decodeIfPresent(ListeningSettings.self, forKey: .listening) ?? listening
+        agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? agentName
+        notes = try c.decodeIfPresent(NotesSettings.self, forKey: .notes) ?? notes
         ttsProvider = try c.decodeIfPresent(String.self, forKey: .ttsProvider) ?? ttsProvider
         brainProvider = try c.decodeIfPresent(String.self, forKey: .brainProvider) ?? brainProvider
         brainTier = try c.decodeIfPresent(String.self, forKey: .brainTier) ?? brainTier

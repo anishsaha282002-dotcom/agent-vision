@@ -207,6 +207,16 @@ Say *"save this"* (double-press first to include a photo), *"note to self: …"*
 - `VISIONCLAUDE_CAPTURE_IDEAS_FILE`: a Markdown file that content ideas are added to, one bullet each.
 - `VISIONCLAUDE_CAPTURE_PHOTO_DIR` (defaults to the inbox folder) and `VISIONCLAUDE_TZ` (for dates in file names).
 
+### Notes
+
+- **Quick notes:** say "Hey <name>, note: call the plumber". It is saved as a line in today's file in the notes folder, with no assistant involved, and queued on the phone if the Mac can't be reached.
+- **Meeting notes:** "Hey <name>, start meeting notes" (or the Start Meeting Notes item in the + menu, or a calendar prompt) turns on live transcription **on the phone**. The sound is dropped as soon as it is turned into words, and only the summary (decisions, action items, open questions) is saved, written by Apple's on-device model. The transcript is kept only if you ask, or if the phone can't write a summary. "Hey <name>, stop notes" ends it. A tone, a red Notes chip and (optionally) a spoken notice show whenever it is on.
+- **Calendar:** with Settings → Notes → Offer notes before meetings, the phone reads your calendar locally and asks "Take notes for ...?" before a meeting with others or a call link. You can let it start by itself for chosen kinds of meeting, and skip meetings by title words (default: private, confidential, HR, legal, medical, therapy). Starting by itself needs the app open or already listening; iOS won't start the mic from the background.
+- **Where they go:** Markdown files under `Inbox/` and `Meetings/` in a folder on the Mac (`VISIONCLAUDE_NOTES_DIR`, or choose one in Settings → Notes; it must be inside your home folder). It works as an Obsidian vault or inbox and needs no Obsidian. Card numbers, ID numbers, keys and spoken passwords are removed first.
+- **Apple apps:** "Hey <name>, remind me to call Bob tomorrow at 3" adds a Reminder, and "add to my calendar lunch with Dana Friday at noon" adds a Calendar event, using Apple's own apps so they sync by iCloud and Siri can find them. Meeting action items can go to a Reminders list called Agent Vision. With "Daily note in the vault", the phone writes your agenda and reminders into `Daily/<date>.md`, which also links the notes and meetings you captured that day (as Obsidian links). "Copy meeting notes to Apple Notes" has the Mac put each summary in a Notes folder called Agent Vision; macOS asks once whether to allow that.
+- **After a call:** when a work call ends (incoming by default, work hours only, both configurable), she asks what to note and writes down what you say. iOS never lets an app hear a call, so this is a spoken note after it, not a recording.
+- Laws about recording and transcribing conversations differ by place. Tell the people you are with.
+
 ### Sharing memory with another assistant
 
 Set `VISIONCLAUDE_ACTIVITY_DB` to a SQLite file and every exchange (what you said, what Claude answered, including requests Home Assistant handled on the phone) is recorded in an `interactions` table, with `where_` = `Glasses` (change it with `VISIONCLAUDE_ACTIVITY_WHERE`). Point another assistant's log at the same file and each can look up what you told the other.

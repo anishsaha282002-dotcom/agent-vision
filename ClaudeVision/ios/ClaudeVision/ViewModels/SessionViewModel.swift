@@ -78,6 +78,7 @@ class SessionViewModel: ObservableObject {
         self.config = config
         self.bridge = ClaudeBridge(config: config)
         setupBindings()
+        setupNotes()
         setupBridgeCallbacks()
         setupCodeDetection()
         rayBanManager.startMonitoringRegistration()
@@ -123,7 +124,15 @@ class SessionViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] connected in
                 self?.isConnected = connected
-                if connected { self?.syncBrain(); BackgroundKeeper.shared.clearDisconnectedNotice() }
+                if connected {
+                    self?.syncBrain(); BackgroundKeeper.shared.clearDisconnectedNotice()
+                    Task { @MainActor in
+                        guard let self else { return }
+                        await NotesSync.shared.flush(bridge: self.bridge)
+                        await self.recoverLeftoverMeeting()
+                        await self.postDailyDigest()
+                    }
+                }
                 self?.applyStayAlive()
             }
             .store(in: &cancellables)
@@ -134,6 +143,7 @@ class SessionViewModel: ObservableObject {
 
         #if DEBUG && targetEnvironment(simulator)
         TestHooks.autoSend(self)
+        TestHooks.autoNotes(self)
         #endif
 
         // activeFrameSource's didSet does not run for its initial value, so nothing
@@ -167,7 +177,8 @@ class SessionViewModel: ObservableObject {
 
     /// Your own assistant name (the wake word) if you chose one; else whoever is answering.
     var speakerName: String {
-        config.wakeWord.lowercased() == "claude" ? currentBrainName : config.assistantName
+        if !config.agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return config.assistantName }
+        return config.wakeWord.lowercased() == "claude" ? currentBrainName : config.assistantName
     }
 
     var currentBrainName: String {
@@ -309,6 +320,19 @@ class SessionViewModel: ObservableObject {
                 }
                 BackgroundKeeper.shared.endTask("request")
                 self.ackGeneration += 1
+                if Self.isIgnoreReply(text) {
+                    // She judged it wasn't for her: forget it, say nothing, go back to listening.
+                    if let id = self.openMicMessageID, let i = self.transcript.lastIndex(where: { $0.id == id }) { self.transcript.remove(at: i) }
+                    self.openMicMessageID = nil
+                    ListeningStore.shared.falseTrigger()
+                    print("[Listening] Not meant for the assistant; staying quiet")
+                    self.isProcessing = false
+                    self.state = .idle
+                    self.disarm(tone: false)
+                    if self.isConnected { self.startListening() }
+                    return
+                }
+                if self.openMicMessageID != nil { ListeningStore.shared.answered(); self.openMicMessageID = nil }
                 var message = TranscriptMessage(role: .assistant, text: text)
                 message.speaker = self.speakerName
                 self.transcript.append(message)
@@ -451,6 +475,7 @@ class SessionViewModel: ObservableObject {
     /// The app came to the foreground: make sure the glasses source is trying to connect.
     func appBecameActive() {
         bridge.reconnectIfNeeded()
+        Task { await postDailyDigest() }
         guard activeFrameSource == .rayBan, !rayBanManager.connectionStatus.isConnected else { return }
         print("[App] Foreground: glasses not connected, starting the source")
         startActiveFrameSource()
@@ -532,10 +557,16 @@ class SessionViewModel: ObservableObject {
     private var micFailures = 0
     private var currentRequestId: UUID?
     private var armTimer: Timer?
+    /// How the open listening window started: right after the wake word or a button press (the speaker
+    /// is certainly you), or as a follow-up after a reply (could be anyone nearby).
+    private enum ArmTrust { case direct, followUp }
+    private var armTrust: ArmTrust = .direct
+    /// When speech was last ignored as distant, so a quick repeat on purpose can teach us we were too strict.
+    private var lastRejectedAt = Date.distantPast
+    /// The user message sent with the "assistant may stay silent" hint, removed again if she does.
+    private var openMicMessageID: UUID?
     /// The last reply ended with a question, so a follow-up is expected.
     private var lastReplyAsked = false
-    /// After Ava finishes speaking, the next thing you say is sent without the wake word for this long.
-    private static let followUpWindow: TimeInterval = 25
     /// Time the last request was sent, for latency logging.
     private var sentAt: Date?
     private var lastPointingLog = Date.distantPast
@@ -558,8 +589,10 @@ class SessionViewModel: ObservableObject {
 
     func startListening(followUp: Bool) {
         if followUp && wakeMode {
-            print("[Session] Conversation window open for \(Int(Self.followUpWindow)) s (no wake word needed)")
-            arm(for: Self.followUpWindow)
+            let window = ListeningStore.shared.followUpWindow(config.listening)
+            print("[Session] Conversation window open for \(Int(window)) s (no wake word needed)")
+            armTrust = .followUp
+            arm(for: window)
         }
         startListening()
     }
@@ -601,9 +634,11 @@ class SessionViewModel: ObservableObject {
     func talkPressed(_ source: String) {
         guard isConnected else { return }
         print("[Session] Talk pressed (\(source))")
+        if MeetingNotes.shared.isActive { Task { await stopMeetingNotes() }; return }
         if speechManager.isSpeaking { speechManager.stopSpeaking() }
         speechManager.playEarcon(up: true)
         armed = true
+        armTrust = .direct
         startListening()
         scheduleDisarm(after: Self.buttonWindow)
     }
@@ -623,20 +658,37 @@ class SessionViewModel: ObservableObject {
         }
     }
 
-    private func gate(_ text: String) -> String? {
+    /// What to send, and whether the speaker is certainly you (said the wake word, or pressed the button).
+    private struct Gated { let text: String; let trusted: Bool }
+
+    private func gate(_ text: String) -> Gated? {
         let stripped = Self.stripWakeWord(text, word: config.wakeWord)
-        if !wakeMode { return stripped ?? text }
+        if !wakeMode { return Gated(text: stripped ?? text, trusted: stripped != nil) }
         if let rest = stripped {
             if rest.isEmpty {
                 // Just the wake word: listen for the actual request.
                 print("[Session] Wake word alone heard; listening for the request for \(Int(Self.buttonWindow)) s")
                 speechManager.playEarcon(up: true)
+                armTrust = .direct
                 arm(for: Self.buttonWindow)
                 return nil
             }
-            return rest
+            return Gated(text: rest, trusted: true)
         }
-        return armed ? text : nil
+        return armed ? Gated(text: text, trusted: armTrust == .direct) : nil
+    }
+
+    /// Should this request carry the "you may stay silent" hint?
+    private func shouldAskModel() -> Bool {
+        switch config.listening.modelCheck {
+        case "off": return false
+        case "always": return true
+        default: return !wakeMode || ListeningStore.shared.profile.recentlyBusy() || speechManager.roomNoise() > 0.012
+        }
+    }
+
+    private static func isIgnoreReply(_ text: String) -> Bool {
+        text.lowercased().filter { $0.isLetter } == "ignore"
     }
 
     /// "Hey Claude, turn off the lamp" -> "turn off the lamp"; "Hey Claude" -> "";
@@ -749,14 +801,37 @@ class SessionViewModel: ObservableObject {
         speechManager.onSpeechPause = { [weak self] text in
             Task { @MainActor in
                 guard let self else { return }
-                if let send = self.gate(text) {
-                    self.armTimer?.invalidate()
-                    self.armed = false
-                    await self.handleUserSpeech(send)
-                } else {
+                if MeetingNotes.shared.isActive { await self.handleMeetingSpeech(text); return }
+                guard let heard = self.gate(text) else {
                     print("[Session] Heard, not sent (not addressed; say \"Hey \(self.config.wakeWord)\" or press the button): \"\(text.prefix(60))\"")
                     self.startListening()
+                    return
                 }
+                let store = ListeningStore.shared
+                let mic = MicKind.current
+                let level = self.speechManager.utteranceLevel()
+                if heard.trusted {
+                    // Certainly you: learn how loud you are, and note if we just ignored you by mistake.
+                    if let level { store.learnUser(level: level, mic: mic) }
+                    if Date().timeIntervalSince(self.lastRejectedAt) < 15 {
+                        self.lastRejectedAt = .distantPast
+                        store.miss()
+                        print("[Listening] You repeated what we ignored; relaxing the distant-voice filter")
+                    }
+                } else if let level, store.profile.rejects(level: level, mic: mic, strictness: store.strictness(self.config.listening)) {
+                    print("[Listening] Ignored quieter, distant speech (\(String(format: "%.3f", level)) vs your usual \(String(format: "%.3f", store.profile.userLevel(mic: mic) ?? 0))): \"\(heard.text.prefix(40))\"")
+                    self.lastRejectedAt = Date()
+                    self.startListening()
+                    return
+                }
+                self.armTimer?.invalidate()
+                self.armed = false
+                // Notes are commands you give on purpose: only speech that is certainly yours can start them.
+                if heard.trusted, let command = NoteCommand.parse(heard.text, noteWord: self.config.notes.noteWord) {
+                    await self.handleNoteCommand(command, heard: heard.text)
+                    return
+                }
+                await self.handleUserSpeech(heard.text, openMic: !heard.trusted && self.shouldAskModel())
             }
         }
 
@@ -811,12 +886,12 @@ class SessionViewModel: ObservableObject {
 
     // MARK: - Send Message
 
-    func sendText(_ text: String, attachments: [ChatAttachment] = []) async {
+    func sendText(_ text: String, attachments: [ChatAttachment] = [], openMic: Bool = false) async {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
-        await handleUserSpeech(text.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
+        await handleUserSpeech(text.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments, openMic: openMic)
     }
 
-    private func handleUserSpeech(_ text: String, attachments: [ChatAttachment] = []) async {
+    private func handleUserSpeech(_ text: String, attachments: [ChatAttachment] = [], openMic: Bool = false) async {
         guard !isProcessing else {
             print("[Session] Busy with the last request; dropped: \"\(text)\"")
             return
@@ -839,7 +914,9 @@ class SessionViewModel: ObservableObject {
             self.startListening()
         }
 
-        transcript.append(TranscriptMessage(role: .user, text: text, attachments: attachments.map(\.forTranscript)))
+        let userMessage = TranscriptMessage(role: .user, text: text, attachments: attachments.map(\.forTranscript))
+        transcript.append(userMessage)
+        openMicMessageID = (openMic && attachments.isEmpty) ? userMessage.id : nil
         currentTranscription = ""
         state = .thinking
         errorMessage = nil
@@ -879,6 +956,9 @@ class SessionViewModel: ObservableObject {
 
         // Vision modes were removed; the session's own instructions cover behavior.
         var fullText = text
+        if openMic && attachments.isEmpty {
+            fullText += "\n[Open microphone: this may be background speech, or the user talking to someone else. If it clearly isn't meant for you, reply with exactly (ignore) and nothing else. If you are unsure, answer normally.]"
+        }
         if config.beta.useBriefAnswers {
             fullText += "\n[Voice mode: keep the spoken answer to one or two short sentences unless I ask for detail.]"
         }
@@ -962,6 +1042,219 @@ class SessionViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Notes
+
+    private func setupNotes() {
+        let scheduler = MeetingScheduler.shared
+        scheduler.onStart = { [weak self] title in self?.startMeetingNotes(title: title, source: "calendar") }
+        // Starting by itself only works while the phone can use the mic: the app is open, or already listening.
+        scheduler.canAutoStart = { [weak self] in
+            guard let self else { return false }
+            return UIApplication.shared.applicationState == .active || self.speechManager.isListening
+        }
+        scheduler.configure(config.notes)
+        CallWatcher.shared.onEnded = { [weak self] ended in self?.handleCallEnded(ended) }
+        CallWatcher.shared.start()
+        if let title = MeetingScheduler.pendingStartTitle {
+            MeetingScheduler.pendingStartTitle = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.startMeetingNotes(title: title, source: "calendar") }
+        }
+    }
+
+    private func localReply(_ text: String, spoken: String? = nil) {
+        var message = TranscriptMessage(role: .assistant, text: text)
+        message.speaker = "Notes"
+        transcript.append(message)
+        isProcessing = false
+        state = .speaking
+        speechManager.speak(spoken ?? text)
+        speechManager.$isSpeaking.dropFirst().filter { !$0 }.first().receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self, self.isConnected, self.state == .speaking else { return }
+            self.startListening()
+        }.store(in: &cancellables)
+    }
+
+    private static func friendly(_ date: Date, time: Bool) -> String {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate(time ? "EEEMMMdjmm" : "EEEMMMd")
+        return f.string(from: date)
+    }
+
+    private func handleNoteCommand(_ command: NoteCommand, heard: String) async {
+        switch command {
+        case .quick(let text):
+            transcript.append(TranscriptMessage(role: .user, text: "Note: \(text)"))
+            let saved = await NotesSync.shared.send(path: "note", json: ["text": text], bridge: bridge)
+            localReply(saved ? "Saved to your notes." : "Noted. It will be saved when your Mac is reachable.",
+                       spoken: "Noted.")
+        case .startMeeting(let title):
+            startMeetingNotes(title: title, source: "voice")
+        case .stopMeeting:
+            if MeetingNotes.shared.isActive { await stopMeetingNotes() } else { localReply("Meeting notes aren't running.") }
+        case .reminder(let title, let due, let hasTime):
+            guard config.notes.voiceCapture else { await handleUserSpeech(heard); return }
+            transcript.append(TranscriptMessage(role: .user, text: heard))
+            if await AppleSync.shared.addReminder(title: title, due: due, hasTime: hasTime) {
+                let when = due.map { " for " + Self.friendly($0, time: hasTime) } ?? ""
+                localReply("Reminder added: \(title)\(when).", spoken: "Reminder added.")
+            } else {
+                localReply("I couldn't add that reminder. Allow Reminders for Agent Vision in iPhone Settings.", spoken: "I couldn't add that reminder.")
+            }
+        case .event(let title, let start, let minutes, let allDay):
+            guard config.notes.voiceCapture else { await handleUserSpeech(heard); return }
+            transcript.append(TranscriptMessage(role: .user, text: heard))
+            if await AppleSync.shared.addEvent(title: title, start: start, minutes: minutes, allDay: allDay) {
+                localReply("Added to your calendar: \(title), \(Self.friendly(start, time: !allDay)).", spoken: "Added to your calendar.")
+            } else {
+                localReply("I couldn't add that event. Allow Calendars for Agent Vision in iPhone Settings.", spoken: "I couldn't add that event.")
+            }
+        case .needsDate(let title):
+            guard config.notes.voiceCapture else { await handleUserSpeech(heard); return }
+            transcript.append(TranscriptMessage(role: .user, text: heard))
+            localReply("I didn't hear a date for \"\(title)\". Say it again with a day and time.", spoken: "I didn't catch a date. Say it again with a day and time.")
+        }
+    }
+
+    /// Starts taking meeting notes. Used by voice, the + menu and calendar prompts.
+    func startMeetingNotes(title: String?, source: String, spoken: String? = nil) {
+        guard MeetingNotes.shared.begin(title: title, source: source) else {
+            localReply("Meeting notes are already running.")
+            return
+        }
+        print("[Notes] Meeting notes started (\(source))")
+        speechManager.playEarcon(up: true)
+        triggerNotesFeedback()
+        armed = false
+        armTimer?.invalidate()
+        state = .listening
+        if spoken != nil || config.notes.announce {
+            // Spoken first, so the announcement isn't written into the notes.
+            state = .speaking
+            speechManager.speak(spoken ?? "I'm taking meeting notes. Say \"\(config.wakeWord), stop notes\" when you're done.")
+            speechManager.$isSpeaking.dropFirst().filter { !$0 }.first().receive(on: RunLoop.main).sink { [weak self] _ in
+                guard let self, MeetingNotes.shared.isActive else { return }
+                self.state = .listening
+                self.startListening()
+                if self.isCallDictation { self.armDictationTimer(idle: 12) }
+            }.store(in: &cancellables)
+        } else {
+            startListening()
+        }
+    }
+
+    // MARK: Calls
+
+    /// A short spoken note after a work call: iOS never lets an app hear the call itself.
+    private var isCallDictation = false
+    private var dictationTimer: Timer?
+    private var dictationStartedAt = Date()
+
+    private func handleCallEnded(_ ended: CallWatcher.Ended) {
+        let notes = config.notes
+        guard notes.callNotes, ended.seconds >= 30 else { return }
+        if notes.callDirections == "incoming", !ended.incoming { return }
+        guard notes.isWorkTime() else { print("[Notes] Call ended outside work hours; not offering notes"); return }
+        guard !MeetingNotes.shared.isActive else { return }
+        let minutes = max(1, ended.seconds / 60)
+        let label = "Call (\(ended.incoming ? "incoming" : "outgoing"), \(minutes) min)"
+        print("[Notes] \(label) ended; offering a spoken note")
+        // Give the audio system a moment to come back from the call.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, !MeetingNotes.shared.isActive else { return }
+            if UIApplication.shared.applicationState == .active || self.speechManager.isListening {
+                self.isCallDictation = true
+                self.dictationStartedAt = Date()
+                self.startMeetingNotes(title: label, source: "call",
+                                       spoken: "Your call ended. Tell me what to note, or stay quiet to skip.")
+            } else {
+                MeetingScheduler.shared.offerNow(title: label)   // a notification with a Start button
+            }
+        }
+    }
+
+    private func armDictationTimer(idle: TimeInterval) {
+        dictationTimer?.invalidate()
+        dictationTimer = Timer.scheduledTimer(withTimeInterval: idle, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isCallDictation, MeetingNotes.shared.isActive else { return }
+                if MeetingNotes.shared.wordCount == 0 {
+                    print("[Notes] Nothing said after the call; skipping")
+                    self.isCallDictation = false
+                    MeetingNotes.shared.discard()
+                    self.speechManager.stopListening()
+                    self.speechManager.playEarcon(up: false)
+                    self.state = .idle
+                    self.startListening()
+                } else {
+                    await self.stopMeetingNotes()
+                }
+            }
+        }
+    }
+
+    private func triggerNotesFeedback() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+
+    private func handleMeetingSpeech(_ text: String) async {
+        if let rest = Self.stripWakeWord(text, word: config.wakeWord), NoteCommand.parse(rest, noteWord: config.notes.noteWord) == .stopMeeting {
+            await stopMeetingNotes()
+            return
+        }
+        MeetingNotes.shared.add(text)
+        if isCallDictation {
+            // A note, not a meeting: five minutes at most.
+            if Date().timeIntervalSince(dictationStartedAt) > 300 { await stopMeetingNotes(); return }
+            armDictationTimer(idle: 10)
+        }
+        startListening()   // the mic stays on; a fresh recognition picks up the next stretch
+    }
+
+    func stopMeetingNotes() async {
+        guard MeetingNotes.shared.isActive else { return }
+        let wasCall = isCallDictation
+        isCallDictation = false
+        dictationTimer?.invalidate()
+        speechManager.stopListening()
+        speechManager.playEarcon(up: false)
+        state = .thinking
+        let outcome = await MeetingNotes.shared.finish(settings: config.notes, bridge: bridge, minWords: wasCall ? 3 : 15)
+        if let outcome {
+            var extra = ""
+            if config.notes.remindersFromMeetings, !outcome.actionItems.isEmpty {
+                let n = await AppleSync.shared.addActionItems(outcome.actionItems, from: outcome.title)
+                if n > 0 { extra = " \(n) action item\(n == 1 ? "" : "s") added to Reminders." }
+            }
+            let where_ = (outcome.savedOnMac ? "Saved to your notes." : "Will be saved when your Mac is reachable.") + extra
+            let body = outcome.summarized ? outcome.summary : "No summary was possible on this iPhone, so the transcript was kept."
+            localReply("\(outcome.title)\n\(body)\n\(where_)", spoken: outcome.savedOnMac ? "Meeting notes saved." : "Meeting notes are ready and will be saved when your Mac is reachable.")
+        } else {
+            localReply("Not enough was said to make notes.", spoken: "Not enough was said to make notes.")
+        }
+    }
+
+    /// Writes today's agenda and reminders into the vault's Daily note (at most every two hours).
+    func postDailyDigest(force: Bool = false) async {
+        guard config.notes.dailyNote, isConnected else { return }
+        let key = "DailyDigestAt"
+        let last = UserDefaults.standard.double(forKey: key)
+        guard force || Date().timeIntervalSince1970 - last > 2 * 3600 else { return }
+        guard await AppleSync.shared.calendarAccess() else { return }
+        if config.notes.dailyNote { _ = await AppleSync.shared.remindersAccess() }
+        guard let digest = await AppleSync.shared.digest(for: Date(), skipWords: config.notes.skipList),
+              let body = try? JSONSerialization.data(withJSONObject: digest) else { return }
+        do {
+            try await bridge.postJSON("daily", body)
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+            print("[Notes] Daily note updated")
+        } catch { print("[Notes] Daily note not updated: \(error.localizedDescription)") }
+    }
+
+    /// A meeting that was running when the app was closed: finish it now so nothing is lost.
+    private func recoverLeftoverMeeting() async {
+        guard let saved = MeetingNotes.shared.leftover() else { return }
+        print("[Notes] Finishing a meeting that was still open (\(saved.segments.count) parts)")
+        _ = await MeetingNotes.shared.finish(settings: config.notes, bridge: bridge, recovered: saved)
+    }
+
     private func observeSpeechCompletion() {
         speechManager.$isSpeaking
             .dropFirst()
@@ -981,3 +1274,39 @@ class SessionViewModel: ObservableObject {
         errorMessage = nil
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+extension SessionViewModel {
+    /// Simulator tests: a quick note, and a whole meeting fed in as recognised speech.
+    func testNotes(quick: String?, meeting: [String]?) async {
+        for _ in 0..<60 where !isConnected { try? await Task.sleep(for: .seconds(1)) }
+        if let quick { await handleNoteCommand(.quick(quick), heard: quick) }
+        if let said = ProcessInfo.processInfo.environment["VC_SAY"], let command = NoteCommand.parse(said, noteWord: config.notes.noteWord) {
+            await handleNoteCommand(command, heard: said)
+        }
+        if ProcessInfo.processInfo.environment["VC_DIGEST"] == "1" { await postDailyDigest(force: true) }
+        if let meeting {
+            startMeetingNotes(title: nil, source: "test")
+            for part in meeting { MeetingNotes.shared.add(part) }
+            try? await Task.sleep(for: .seconds(2))
+            await stopMeetingNotes()
+        }
+        // VC_CALL="incoming:120": a call of that many seconds just ended. VC_CALL_SAY: what is said afterwards.
+        if let call = ProcessInfo.processInfo.environment["VC_CALL"] {
+            let parts = call.split(separator: ":")
+            let incoming = parts.first == "incoming"
+            let seconds = Int(parts.last ?? "120") ?? 120
+            let id = UUID()
+            let now = Date()
+            CallWatcher.shared.handle(id: id, hasConnected: true, hasEnded: false, outgoing: !incoming, now: now.addingTimeInterval(-Double(seconds)))
+            CallWatcher.shared.handle(id: id, hasConnected: true, hasEnded: true, outgoing: !incoming, now: now)
+            for _ in 0..<20 where !MeetingNotes.shared.isActive { try? await Task.sleep(for: .seconds(1)) }
+            if let say = ProcessInfo.processInfo.environment["VC_CALL_SAY"] {
+                try? await Task.sleep(for: .seconds(6))
+                await handleMeetingSpeech(say)
+            }
+        }
+        print("[Test] notes done")
+    }
+}
+#endif

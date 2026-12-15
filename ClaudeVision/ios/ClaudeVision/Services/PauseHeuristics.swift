@@ -44,6 +44,12 @@ enum PauseHeuristics {
 struct VoiceActivity {
     private(set) var noiseFloor: Float = 0.006
     private(set) var lastVoice: TimeInterval = 0
+    private var voicedSum: Float = 0
+    private var voicedCount = 0
+
+    /// Average loudness of the voiced buffers since the last `resetUtterance()`: how loud this speech was.
+    var utteranceLevel: Float? { voicedCount >= 3 ? voicedSum / Float(voicedCount) : nil }
+    mutating func resetUtterance() { voicedSum = 0; voicedCount = 0 }
 
     /// Loudness that counts as a voice: well above the room's quiet level, never below a small minimum.
     var gate: Float { max(0.012, noiseFloor * 2.5) }
@@ -51,6 +57,7 @@ struct VoiceActivity {
     mutating func feed(rms: Float, now: TimeInterval) {
         if rms >= gate {
             lastVoice = now
+            voicedSum += rms; voicedCount += 1
         } else {
             // Quiet audio teaches the room's level (a fan or traffic raises the gate, so it isn't heard as speech).
             noiseFloor = min(0.03, max(0.002, noiseFloor * 0.98 + rms * 0.02))

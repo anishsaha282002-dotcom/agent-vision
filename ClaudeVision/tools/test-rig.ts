@@ -5,7 +5,8 @@
 //   bun tools/test-rig.ts            # 127.0.0.1:18795, temp HOME (its own token)
 //
 // Scripted answers: "slow ..." replies after 9 s; a message carrying the Fast-first-reply hint
-// gets two replies (acknowledgement, then answer); everything else gets one quick echo.
+// gets two replies (acknowledgement, then answer); an open-microphone request mentioning "tv" or
+// "background" is answered "(ignore)"; everything else gets one quick echo.
 // ChatGPT: RIG_HOME=$HOME/.vc-rig bun tools/test-rig.ts   (uses the real Codex sign-in; sandbox
 // rules are only enforced outside /tmp). Gemini is played by a stand-in unless GEMINI_API_KEY is set.
 // The rig's session folder holds dummy notes, including one the providers must not be able to read.
@@ -80,7 +81,10 @@ server.stdout!.on('data', (chunk) => {
     const { content, meta } = msg.params
     const said = String(content).split('\n')[0]
     log('got ←', JSON.stringify(content), `(${meta.source})`)
-    if (String(content).includes('acknowledgement')) {
+    if (String(content).includes('[Open microphone') && /tv|background/i.test(said)) {
+      // Plays a model that decides the speech was not meant for it.
+      setTimeout(() => reply('(ignore)', meta.message_id), 600)
+    } else if (String(content).includes('acknowledgement')) {
       setTimeout(() => reply('Sure, checking.', meta.message_id), 500)
       setTimeout(() => reply(`Here is the full answer to: ${said}`, meta.message_id), 3000)
     } else {

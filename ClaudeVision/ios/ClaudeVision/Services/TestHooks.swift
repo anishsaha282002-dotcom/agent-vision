@@ -14,6 +14,7 @@ enum TestHooks {
         config.gatewayPort = Int(env["VC_PORT"] ?? "") ?? config.gatewayPort
         config.channelToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         config.homeAssistantURL = ""
+        if env["VC_DIGEST"] == "1" { config.notes.dailyNote = true }
         config.beta = BetaFeatures()
         let on = Set((env["VC_BETA"] ?? "").split(separator: ",").map(String.init))
         config.beta.enabled = !on.isEmpty
@@ -29,6 +30,16 @@ enum TestHooks {
         print("[Test] Using test server \(host):\(config.gatewayPort), beta: \(on.sorted().joined(separator: ","))")
     }
 
+    /// VC_NOTE_QUICK="text" and VC_MEETING="part one|part two": exercise quick notes and meeting notes.
+    @MainActor
+    static func autoNotes(_ model: SessionViewModel) {
+        let quick = env["VC_NOTE_QUICK"]
+        let meeting = env["VC_MEETING"].map { $0.split(separator: "|").map(String.init) }
+        guard quick != nil || meeting != nil || env["VC_CALL"] != nil || env["VC_SAY"] != nil || env["VC_DIGEST"] != nil else { return }
+        Task { @MainActor in await model.testNotes(quick: quick, meeting: meeting) }
+    }
+
+    /// VC_OPENMIC=1: the messages in VC_SEND go out as open-microphone speech (the assistant may stay silent).
     /// VC_SEND="first|second": typed into the chat one after another once connected.
     @MainActor
     static func autoSend(_ model: SessionViewModel) {
@@ -38,7 +49,7 @@ enum TestHooks {
             for _ in 0..<60 where !model.isConnected { try? await Task.sleep(for: .seconds(1)) }
             for line in lines {
                 try? await Task.sleep(for: .seconds(3))
-                await model.sendText(line)
+                await model.sendText(line, openMic: env["VC_OPENMIC"] == "1")
                 for _ in 0..<30 where model.isProcessing { try? await Task.sleep(for: .seconds(1)) }
                 try? await Task.sleep(for: .seconds(6))
             }

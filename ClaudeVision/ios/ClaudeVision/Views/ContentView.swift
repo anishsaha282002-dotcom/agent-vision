@@ -25,6 +25,9 @@ struct ContentView: View {
     @State private var showFileImporter = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var attachError: String?
+    @State private var showStatusDetail = false
+    @ObservedObject private var meeting = MeetingNotes.shared
+    @ObservedObject private var scheduler = MeetingScheduler.shared
 
     var body: some View {
         ZStack {
@@ -62,6 +65,13 @@ struct ContentView: View {
                 topBar
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
+
+                if let offer = scheduler.offer {
+                    notesOfferBanner(offer)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
 
                 // -- Transcript: fills the screen between the header and the input --
                 if viewModel.transcript.isEmpty {
@@ -153,6 +163,7 @@ struct ContentView: View {
                 isConnected: viewModel.isConnected,
                 frameSourceStatus: viewModel.frameSourceStatus,
                 rayBanManager: viewModel.rayBanManager,
+                bridge: viewModel.bridge,
                 modeManager: viewModel.modeManager,
                 onConnect: { Task { await viewModel.connect() } },
                 onConnectGlasses: { Task { await viewModel.connectGlasses() } }
@@ -183,6 +194,24 @@ struct ContentView: View {
                 await viewModel.connect()
             }
         }
+    }
+
+    private func notesOfferBanner(_ offer: MeetingScheduler.Offer) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "note.text").font(.system(size: 18)).foregroundStyle(Color.anthropicOrange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Take notes for \"\(offer.title)\"?").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
+                Text("Written on this iPhone. The audio isn't kept.").font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
+            }
+            Spacer(minLength: 4)
+            Button("Not now") { scheduler.dismiss() }
+                .font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
+            Button("Start") { triggerHaptic(.medium); scheduler.accept(offer) }
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.anthropicOrange)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .liquidGlass(RoundedRectangle(cornerRadius: 18, style: .continuous), tint: Color.anthropicOrange.opacity(0.18))
     }
 
     // MARK: - Camera Layer
@@ -246,6 +275,7 @@ struct ContentView: View {
                     statusRow
                     settingsButton
                 }
+                if showStatusDetail { statusDetail }
                 chatHeader
             }
         }
@@ -266,56 +296,39 @@ struct ContentView: View {
     }
 
     /// Quick switch between providers and depth, shown once the Mac says what it has.
+    /// Who answers and how hard they think: shown under the attachment items in the + menu.
     @ViewBuilder
-    private var brainSelector: some View {
+    private var assistantMenuItems: some View {
         if !viewModel.brains.isEmpty {
-            Menu {
-                Section("Provider") {
-                    ForEach(viewModel.brains) { brain in
-                        Button {
-                            triggerHaptic(.light)
-                            viewModel.selectBrain(provider: brain.id)
-                        } label: {
-                            if brain.id == viewModel.config.brainProvider {
-                                Label(brain.name, systemImage: "checkmark")
-                            } else {
-                                Text(brain.available ? brain.name : "\(brain.name) (\(brain.note))")
-                            }
-                        }
-                        .disabled(!brain.available)
-                    }
-                }
-                Section("Depth") {
-                    ForEach(BrainTier.allCases) { tier in
-                        Button {
-                            triggerHaptic(.light)
-                            viewModel.selectBrain(tier: tier.rawValue)
-                        } label: {
-                            if tier.rawValue == viewModel.config.brainTier {
-                                Label(tier.label, systemImage: "checkmark")
-                            } else {
-                                Text(tier.label)
-                            }
+            Divider()
+            Section("Assistant") {
+                ForEach(viewModel.brains) { brain in
+                    Button {
+                        triggerHaptic(.light)
+                        viewModel.selectBrain(provider: brain.id)
+                    } label: {
+                        if brain.id == viewModel.config.brainProvider {
+                            Label(brain.name, systemImage: "checkmark")
+                        } else {
+                            Text(brain.available ? brain.name : "\(brain.name) (\(brain.note))")
                         }
                     }
+                    .disabled(!brain.available)
                 }
-            } label: {
-                VStack(alignment: .trailing, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Text(viewModel.currentBrainName)
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
+            }
+            Section("Depth") {
+                ForEach(BrainTier.allCases) { tier in
+                    Button {
+                        triggerHaptic(.light)
+                        viewModel.selectBrain(tier: tier.rawValue)
+                    } label: {
+                        if tier.rawValue == viewModel.config.brainTier {
+                            Label(tier.label, systemImage: "checkmark")
+                        } else {
+                            Text(tier.label)
+                        }
                     }
-                    Text(BrainTier(rawValue: viewModel.config.brainTier)?.label ?? "Balanced")
-                        .font(.system(size: 10))
-                        .opacity(0.65)
                 }
-                .foregroundStyle(.white)
-                .fixedSize()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .liquidGlassCapsule(interactive: true)
             }
         }
     }
@@ -335,33 +348,53 @@ struct ContentView: View {
                 }
                 .liquidGlass(Circle(), tint: Color.black.opacity(0.25))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.speakerName)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(headerSubtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(2)
-            }
+            Text(viewModel.speakerName)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
 
             Spacer()
-
-            brainSelector
         }
     }
 
-    private var headerSubtitle: String {
-        let battery = viewModel.glassesBattery.map { " · \($0)%" } ?? ""
-        if viewModel.frameSourceStatus.isConnected {
-            return (viewModel.glassesCameraOn ? "Glasses camera on" : "Glasses connected · double-press to look") + battery
+    /// Shown when you tap the status pill. The battery level is not repeated: the pill has it.
+    private var statusDetailLines: [String] {
+        var lines: [String] = []
+        if viewModel.isConnected {
+            lines.append("Mac: connected" + (viewModel.bridge.activeRoute == "away" ? " (away, over Tailscale)" : " (home network)"))
+        } else {
+            lines.append("Mac: not connected")
         }
-        return viewModel.frameSourceStatus.label
+        if viewModel.frameSourceStatus.isConnected {
+            lines.append(viewModel.glassesCameraOn ? "Glasses camera on" : "Glasses connected · double-press to look")
+        } else {
+            lines.append(viewModel.frameSourceStatus.label)
+        }
+        return lines
+    }
+
+    private var statusDetail: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(statusDetailLines, id: \.self) { line in
+                Text(line)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), tint: Color.black.opacity(0.2))
+        .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { showStatusDetail = false } }
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     private var statusRow: some View {
         HStack(spacing: 10) {
-            // Connection indicator
+            // Connection indicator: tap for details (Mac connection, glasses, what the double press does)
+            Button {
+                triggerHaptic(.light)
+                withAnimation(.easeInOut(duration: 0.2)) { showStatusDetail.toggle() }
+            } label: {
             HStack(spacing: 6) {
                 Circle()
                     .fill(viewModel.isConnected ? .green : .red)
@@ -388,6 +421,10 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .liquidGlassCapsule(tint: viewModel.isConnected ? Color.green.opacity(0.18) : Color.red.opacity(0.22))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Connection status")
+            .accessibilityHint("Shows details")
 
             // State pill (hidden while just waiting for the wake word)
             if viewModel.state != .standby {
@@ -404,6 +441,35 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .liquidGlassCapsule(tint: stateColor.opacity(0.22))
+            }
+
+            if meeting.isActive || meeting.isSaving {
+                Button {
+                    triggerHaptic(.medium)
+                    if meeting.isActive { Task { await viewModel.stopMeetingNotes() } }
+                } label: {
+                    HStack(spacing: 6) {
+                        if meeting.isSaving {
+                            ProgressView().scaleEffect(0.7).tint(.white)
+                            Text("Writing notes").font(.system(size: 12, weight: .semibold, design: .rounded))
+                        } else {
+                            Circle().fill(.red).frame(width: 8, height: 8)
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                let secs = Int(context.date.timeIntervalSince(meeting.startedAt ?? context.date))
+                                Text("Notes \(secs / 60):\(String(format: "%02d", secs % 60))")
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                            }
+                            Image(systemName: "stop.fill").font(.system(size: 9))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .fixedSize()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .liquidGlassCapsule(tint: Color.red.opacity(0.28), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(meeting.isActive ? "Stop meeting notes" : "Writing notes")
             }
 
             if viewModel.isProcessing {
@@ -530,6 +596,13 @@ struct ContentView: View {
             }
             Button { showPhotoPicker = true } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
             Button { showFileImporter = true } label: { Label("Choose File", systemImage: "folder") }
+            Divider()
+            if meeting.isActive {
+                Button(role: .destructive) { Task { await viewModel.stopMeetingNotes() } } label: { Label("Stop Meeting Notes", systemImage: "stop.circle") }
+            } else {
+                Button { viewModel.startMeetingNotes(title: nil, source: "menu") } label: { Label("Start Meeting Notes", systemImage: "note.text") }
+            }
+            assistantMenuItems
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 18, weight: .semibold))

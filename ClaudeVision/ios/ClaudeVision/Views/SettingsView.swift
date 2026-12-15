@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import UserNotifications
 
 struct SettingsView: View {
     @Binding var config: ClaudeConfig
@@ -7,6 +8,8 @@ struct SettingsView: View {
     let isConnected: Bool
     let frameSourceStatus: FrameSourceStatus
     let rayBanManager: RayBanManager
+    /// The live connection to the Mac (already knows whether home or away is in use).
+    let bridge: ClaudeBridge
     @ObservedObject var modeManager: ModeManager
     let onConnect: () -> Void
     let onConnectGlasses: () -> Void
@@ -14,6 +17,12 @@ struct SettingsView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var installedVoices = AppleVoices.installedEnglish()
+    @ObservedObject private var listeningStore = ListeningStore.shared
+    @State private var micModeName = MicMode.activeName
+    @State private var notesFolder = ""
+    @State private var notesFolderDraft = ""
+    @State private var notesFolderMessage: String?
+    @State private var calendarDenied = false
     @State private var testResult: String?
     @State private var isTesting = false
     @State private var showRayBanInstructions = false
@@ -37,6 +46,12 @@ struct SettingsView: View {
 
                 // -- Voice & Speech --
                 voiceSection
+
+                // -- Background voices: TVs, other people, talking to someone else --
+                backgroundVoicesSection
+
+                // -- Quick notes and meeting notes --
+                notesSection
 
                 // -- ElevenLabs key and voice, only when it is the selected TTS provider --
                 if config.ttsProvider == "elevenlabs" {
@@ -581,17 +596,27 @@ struct SettingsView: View {
                 }
             }
 
-            if config.listenMode == "wake" {
-                HStack(spacing: 14) {
-                    settingIcon("text.bubble", color: .green)
-                    Text("Wake Word")
-                    Spacer()
-                    TextField("Claude", text: $config.wakeWord)
-                        .multilineTextAlignment(.trailing)
-                        .autocorrectionDisabled()
-                        .foregroundStyle(.secondary)
-                }
+            HStack(spacing: 14) {
+                settingIcon("person.text.rectangle", color: .green)
+                Text("Agent Name")
+                Spacer()
+                TextField(config.wakeWord.isEmpty ? "Assistant" : config.wakeWord.capitalized, text: $config.agentName)
+                    .multilineTextAlignment(.trailing)
+                    .autocorrectionDisabled()
+                    .foregroundStyle(.secondary)
             }
+            HStack(spacing: 14) {
+                settingIcon("text.bubble", color: .green)
+                Text("Wake Word")
+                Spacer()
+                TextField("Claude", text: $config.wakeWord)
+                    .multilineTextAlignment(.trailing)
+                    .autocorrectionDisabled()
+                    .foregroundStyle(.secondary)
+            }
+            Text("The name shown above replies (empty: the wake word) and the word that gets her attention, as in \"Hey \(config.wakeWord.isEmpty ? "Claude" : config.wakeWord)\". Use your own agent's name. The wake word is used when Listen is set to \"Wake word or button\", and for the follow-up filters below.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 14) {
@@ -652,6 +677,319 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    // MARK: - Background voices
+
+    private func strictnessLabel(_ v: Double) -> String {
+        v < 0.05 ? "Off" : v < 0.25 ? "Low" : v < 0.5 ? "Medium" : v < 0.75 ? "High" : "Strict"
+    }
+
+    private var backgroundVoicesSection: some View {
+        let auto = config.listening.autoTune
+        let learned = listeningStore.profile
+        return Section {
+            Toggle(isOn: $config.listening.autoTune) {
+                HStack(spacing: 14) {
+                    settingIcon("sparkles", color: .teal)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Learn from use")
+                        Text("Adjusts the values below from how loud you are, how busy the room is, and when she answers something that wasn't for her. Off: your values are used exactly as set.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    settingIcon("person.wave.2", color: .teal)
+                    Text("Distant voices")
+                    Spacer()
+                    Text(auto ? "Auto: \(strictnessLabel(learned.strictness))" : strictnessLabel(config.listening.strictness))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Slider(value: auto ? .constant(learned.strictness) : $config.listening.strictness, in: 0...1, step: 0.05)
+                    .tint(accentColor)
+                    .disabled(auto)
+                Text("Speech noticeably quieter than your own voice (a TV, people across the room) isn't sent. Applies to follow-ups and \"Always\" listening, never right after \"Hey \(config.wakeWord)\" or a button press.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    settingIcon("timer", color: .teal)
+                    Text("Follow-up window")
+                    Spacer()
+                    Text(auto ? "Auto: \(Int(learned.followUpWindow)) s" : "\(Int(config.listening.followUpWindow)) s")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Slider(value: auto ? .constant(learned.followUpWindow) : $config.listening.followUpWindow, in: 8...40, step: 1)
+                    .tint(accentColor)
+                    .disabled(auto)
+                Text("How long after a reply you can answer without saying \"Hey \(config.wakeWord)\".")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    settingIcon("bubble.left.and.exclamationmark.bubble.right", color: .teal)
+                    Picker("Let her stay silent", selection: $config.listening.modelCheck) {
+                        Text("Off").tag("off")
+                        Text("Auto").tag("auto")
+                        Text("Always").tag("always")
+                    }
+                }
+                Text("When speech arrives without the wake word, she is told it may be background talk and answers nothing if it clearly wasn't for her. Auto: only in a busy room or after a mistake. Note: the words are still sent to the assistant to decide.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    settingIcon("waveform.badge.mic", color: .teal)
+                    Text("Voice Isolation")
+                    Spacer()
+                    Text(micModeName).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Button("Choose microphone mode") { MicMode.showPicker() }
+                Text("iOS can filter out everything except the speaker's voice. It works best here: pick Voice Isolation while the app is listening.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                let mics = learned.levels.sorted { $0.key < $1.key }.map { "\($0.key) \(String(format: "%.3f", $0.value.mean)) (\($0.value.count))" }.joined(separator: ", ")
+                Text("Learned so far").font(.subheadline.weight(.semibold))
+                Text("Your voice level: \(mics.isEmpty ? "not enough yet" : mics)\nNot for her: \(learned.falseTriggers) · Ignored by mistake: \(learned.misses) · Follow-ups answered: \(learned.answeredFollowUps)")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Reset learning", role: .destructive) { listeningStore.reset() }
+            }
+        } header: {
+            Label("Background Voices", systemImage: "person.2.wave.2")
+                .textCase(nil)
+                .font(.subheadline.weight(.semibold))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            micModeName = MicMode.activeName
+        }
+    }
+
+    // MARK: - Notes
+
+    private var notesSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                settingIcon("note.text", color: .orange)
+                Text("Quick note word")
+                Spacer()
+                TextField("note", text: $config.notes.noteWord)
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .foregroundStyle(.secondary)
+            }
+            Text("Say \"Hey \(config.wakeWord.isEmpty ? "Claude" : config.wakeWord), \(config.notes.noteWord.isEmpty ? "note" : config.notes.noteWord): call the plumber\" and it is saved straight to your notes, no assistant needed. \"Start meeting notes\" and \"stop notes\" work the same way, and so does the Start Meeting Notes item in the + menu.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    settingIcon("folder", color: .orange)
+                    Text("Notes folder on your Mac")
+                }
+                Text(notesFolder.isEmpty ? "Connect to your Mac to see it." : notesFolder)
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                TextField("Use a different folder, e.g. /Users/you/Notes", text: $notesFolderDraft)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .font(.callout)
+                Button("Use this folder") {
+                    let draft = notesFolderDraft.trimmingCharacters(in: .whitespaces)
+                    guard !draft.isEmpty else { return }
+                    Task {
+                        notesFolderMessage = await bridge.setNotesFolder(draft)
+                        if notesFolderMessage == nil { notesFolder = draft; notesFolderDraft = ""; notesFolderMessage = "Saved." }
+                    }
+                }
+                .disabled(notesFolderDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                if let m = notesFolderMessage { Text(m).font(.caption).foregroundStyle(m == "Saved." ? .green : .red) }
+                Text("Plain Markdown files: a quick-notes file per day (Inbox) and one note per meeting (Meetings). Works as an Obsidian vault or inbox, and needs no Obsidian. It must be inside your home folder.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Toggle(isOn: $config.notes.announce) {
+                HStack(spacing: 14) {
+                    settingIcon("speaker.wave.2", color: .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Say it out loud when notes start")
+                        Text("A tone and the red Notes chip always show. This also speaks \"I'm taking meeting notes\", for in-person meetings where people nearby should know.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Toggle(isOn: $config.notes.keepTranscript) {
+                HStack(spacing: 14) {
+                    settingIcon("text.alignleft", color: .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep the transcript with the note")
+                        Text("Off: only the summary is saved. Audio is never saved either way. Words are turned into text on this iPhone and the sound is dropped.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Toggle(isOn: $config.notes.offerBeforeMeetings) {
+                HStack(spacing: 14) {
+                    settingIcon("calendar", color: .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Offer notes before meetings")
+                        Text("Reads your calendar on this iPhone only and asks \"Take notes for ...?\" just before a meeting with others or a call link starts.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if calendarDenied {
+                Text("Calendar access is off. Allow it in iPhone Settings → Agent Vision → Calendars.")
+                    .font(.caption).foregroundStyle(.red)
+            }
+            HStack(spacing: 14) {
+                settingIcon("play.circle", color: .orange)
+                Picker("Start by itself", selection: $config.notes.autoStart) {
+                    Text("Never").tag("off")
+                    Text("Meetings with a call link").tag("video")
+                    Text("Every meeting with others").tag("all")
+                }
+            }
+            Text("Starting by itself still plays the tone and shows the banner and chip. It needs the app open, or already listening, because iOS won't let an app start the microphone from the background.")
+                .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Never take notes when the title has")
+                TextField("private, confidential, HR", text: $config.notes.skipWords, axis: .vertical)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(isOn: $config.notes.callNotes) {
+                    HStack(spacing: 14) {
+                        settingIcon("phone.arrow.down.left", color: .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Notes after a call")
+                            Text("When a work call ends, she asks what to note and writes down what you say. iOS never lets an app hear a call, so this is your spoken note after it, not a recording of the call. A short tone and a spoken prompt always come first, and staying quiet skips it.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if config.notes.callNotes {
+                    Picker("Which calls", selection: $config.notes.callDirections) {
+                        Text("Incoming calls").tag("incoming")
+                        Text("Incoming and outgoing").tag("both")
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: $config.notes.workHoursOnly) {
+                    HStack(spacing: 14) {
+                        settingIcon("briefcase", color: .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Only during work hours")
+                            Text("Calls and meetings that start notes by themselves are limited to these times. Off: any time.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if config.notes.workHoursOnly {
+                    HStack(spacing: 6) {
+                        ForEach([(2, "M"), (3, "T"), (4, "W"), (5, "T"), (6, "F"), (7, "S"), (1, "S")], id: \.0) { day, letter in
+                            let on = config.notes.workDays.contains(day)
+                            Button {
+                                if on { config.notes.workDays.removeAll { $0 == day } } else { config.notes.workDays.append(day) }
+                            } label: {
+                                Text(letter).font(.system(size: 13, weight: .semibold))
+                                    .frame(width: 34, height: 34)
+                                    .background(on ? accentColor.opacity(0.85) : Color.white.opacity(0.1), in: Circle())
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    DatePicker("From", selection: minutesBinding($config.notes.workStart), displayedComponents: .hourAndMinute)
+                    DatePicker("Until", selection: minutesBinding($config.notes.workEnd), displayedComponents: .hourAndMinute)
+                }
+            }
+
+            // Apple apps and the vault
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Apple apps").font(.subheadline.weight(.semibold))
+                Toggle(isOn: $config.notes.voiceCapture) {
+                    HStack(spacing: 14) {
+                        settingIcon("checklist", color: .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Voice reminders and calendar events")
+                            Text("\"Hey \(config.wakeWord.isEmpty ? "Claude" : config.wakeWord), remind me to call Bob tomorrow at 3\" goes into Reminders. \"Add to my calendar lunch with Dana Friday at noon\" goes into Calendar. They sync by iCloud, and Siri finds them there. Needs a day in the sentence for calendar events. iOS asks for access the first time.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Toggle(isOn: $config.notes.remindersFromMeetings) {
+                    HStack(spacing: 14) {
+                        settingIcon("list.bullet.rectangle", color: .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Action items to Reminders")
+                            Text("Each action item from a meeting becomes a reminder in a list called Agent Vision, noting which meeting it came from.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Toggle(isOn: $config.notes.dailyNote) {
+                    HStack(spacing: 14) {
+                        settingIcon("calendar.day.timeline.left", color: .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Daily note in the vault")
+                            Text("Writes today's agenda and reminders into Daily/<date>.md on your Mac, with links to the notes and meetings you captured that day, so her memory knows your day. Meetings with a skip word in the title appear as \"Private meeting\".")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Toggle(isOn: $config.notes.appleNotesCopy) {
+                    HStack(spacing: 14) {
+                        settingIcon("note.text.badge.plus", color: .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Copy meeting notes to Apple Notes")
+                            Text("The Mac puts each finished meeting note in a Notes folder called Agent Vision, which iCloud syncs to your devices. The first time, macOS asks whether to allow it to control Notes: answer on the Mac.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            Text("Summaries are written by Apple's on-device model. If this iPhone can't, the transcript is kept instead so nothing is lost. Card numbers, ID numbers, keys and spoken passwords are removed before anything is saved. Laws about recording conversations differ by place: tell people when you take notes.")
+                .font(.caption).foregroundStyle(.secondary)
+        } header: {
+            Label("Notes", systemImage: "note.text")
+                .textCase(nil)
+                .font(.subheadline.weight(.semibold))
+        }
+        .task { await loadNotesFolder() }
+        .onChange(of: config.notes) { _, new in
+            MeetingScheduler.shared.configure(new)
+            if new.remindersFromMeetings { Task { _ = await AppleSync.shared.remindersAccess() } }
+            if new.dailyNote { Task { _ = await AppleSync.shared.calendarAccess(); _ = await AppleSync.shared.remindersAccess() } }
+            if new.offerBeforeMeetings || new.autoStart != "off" {
+                Task {
+                    calendarDenied = !(await MeetingScheduler.shared.requestAccess())
+                    _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .timeSensitive])
+                }
+            }
+        }
+    }
+
+    /// A time of day stored as minutes after midnight.
+    private func minutesBinding(_ minutes: Binding<Int>) -> Binding<Date> {
+        Binding(
+            get: { Calendar.current.date(bySettingHour: minutes.wrappedValue / 60, minute: minutes.wrappedValue % 60, second: 0, of: Date()) ?? Date() },
+            set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); minutes.wrappedValue = (c.hour ?? 0) * 60 + (c.minute ?? 0) }
+        )
+    }
+
+    private func loadNotesFolder() async {
+        notesFolder = await bridge.notesFolder() ?? ""
     }
 
     // MARK: - Apple voice pickers

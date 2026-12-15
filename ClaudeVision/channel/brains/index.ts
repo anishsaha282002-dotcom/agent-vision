@@ -103,6 +103,8 @@ export class Brains {
   }
 
   answered(brain: BrainId, text: string): void {
+    // "(ignore)": the speech wasn't meant for the assistant, so it is not kept as part of the conversation.
+    if (/^\W*ignore\W*$/i.test(text.trim())) { this.journal.dropLastUser(); return }
     this.journal.add({ ts: Date.now(), role: 'assistant', brain, text })
   }
 
