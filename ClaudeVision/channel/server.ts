@@ -40,6 +40,8 @@ const ENV_FILE = join(STATE_DIR, '.env')
 // Optional: folder where save_reference keeps labeled photos ("this is the floor lamp").
 // The tool only exists when this is set.
 const REFERENCE_DIR = process.env.VISIONCLAUDE_REFERENCE_DIR || ''
+const MAX_FILES = 10
+const MAX_FILE_BYTES = 25_000_000
 let lastImagePath = ''
 let lastImageAt = 0
 
@@ -584,21 +586,28 @@ function deliver(
   id: string,
   text: string,
   source: 'iphone' | 'rayban' | 'siri',
-  image?: { path: string; name: string }
+  attached?: { path: string; name: string } | { path: string; name: string }[]
 ): void {
-  if (image) { lastImagePath = image.path; lastImageAt = Date.now() }
-  if (text && source !== 'siri') pendingHeard = { id, ts: Date.now(), text, image: !!image }
+  const files = attached ? (Array.isArray(attached) ? attached : [attached]) : []
+  const image = files[0]
+  const firstPicture = files.find(f => /\.(jpe?g|png|gif|webp|heic)$/i.test(f.path))
+  if (firstPicture) { lastImagePath = firstPicture.path; lastImageAt = Date.now() }
+  if (text && source !== 'siri') pendingHeard = { id, ts: Date.now(), text, image: files.length > 0 }
+  const names = files.map(f => f.name).join(', ')
   // ChatGPT and Gemini are asked directly; only Claude's questions go into the session.
-  const forClaude = brains.route({ id, text, source, imagePath: image?.path })
+  const forClaude = brains.route({ id, text, source, files })
   if (forClaude === null) {
-    log(`← ${source} (${brains.provider}): ${text.slice(0, 60)}${image ? ` [+image: ${image.name}]` : ''}`)
+    log(`← ${source} (${brains.provider}): ${text.slice(0, 60)}${files.length ? ` [+${files.length} file${files.length > 1 ? 's' : ''}: ${names.slice(0, 80)}]` : ''}`)
     return
   }
   lastClaudeId = id
+  const listing = files.length
+    ? `\n[Attached by the user, open them by path: ${files.map(f => `"${f.name}" at ${f.path}`).join('; ')}]`
+    : ''
   void mcp.notification({
     method: 'notifications/claude/channel',
     params: {
-      content: forClaude || (image ? `(image from ${source})` : '(empty)'),
+      content: (forClaude + listing) || (image ? `(attachment from ${source})` : '(empty)'),
       meta: {
         chat_id: source,
         message_id: id,
@@ -609,7 +618,7 @@ function deliver(
       },
     },
   })
-  log(`← ${source}: ${text.slice(0, 60)}${image ? ` [+image: ${image.name}]` : ''}`)
+  log(`← ${source}: ${text.slice(0, 60)}${files.length ? ` [+${files.length} file${files.length > 1 ? 's' : ''}: ${names.slice(0, 80)}]` : ''}`)
 }
 
 // ── HTTP + WebSocket Server ─────────────────────────────────────────────────
@@ -717,19 +726,22 @@ Bun.serve({
         const id = String(form.get('id') ?? nextId())
         const text = String(form.get('text') ?? '')
         const source = (String(form.get('source') ?? 'iphone')) as 'iphone' | 'rayban'
-        const f = form.get('image') ?? form.get('file')
+        const incoming = [...form.getAll('image'), ...form.getAll('file')].filter((f): f is File => f instanceof File && f.size > 0)
+        if (incoming.length > MAX_FILES) return Response.json({ error: `at most ${MAX_FILES} files per message` }, { status: 400 })
+        if (incoming.some(f => f.size > MAX_FILE_BYTES)) return Response.json({ error: `a file is over ${MAX_FILE_BYTES / 1_000_000} MB` }, { status: 413 })
 
-        let image: { path: string; name: string } | undefined
-        if (f instanceof File && f.size > 0) {
-          mkdirSync(INBOX_DIR, { recursive: true })
-          const ext = extname(f.name).toLowerCase() || '.jpg'
-          const path = join(INBOX_DIR, `${Date.now()}-${source}${ext}`)
+        const saved: { path: string; name: string }[] = []
+        if (incoming.length) mkdirSync(INBOX_DIR, { recursive: true })
+        for (const [i, f] of incoming.entries()) {
+          // Keep the extension (it tells the models what the file is), nothing else of the name.
+          const ext = (extname(f.name).toLowerCase().match(/^\.[a-z0-9]{1,8}$/) ?? ['.jpg'])[0]
+          const path = join(INBOX_DIR, `${Date.now()}-${i}-${source}${ext}`)
           writeFileSync(path, Buffer.from(await f.arrayBuffer()))
-          image = { path, name: f.name }
-          log(`📷 saved ${source} image: ${path} (${(f.size / 1024).toFixed(0)}KB)`)
+          saved.push({ path, name: f.name.replace(/[^\w .()\-]/g, '_').slice(0, 80) || `file${ext}` })
+          log(`📎 saved ${source} file: ${path} (${(f.size / 1024).toFixed(0)}KB)`)
         }
 
-        deliver(id, text, source, image)
+        deliver(id, text, source, saved)
         return new Response(null, { status: 204 })
       })()
     }

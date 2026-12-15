@@ -353,6 +353,38 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         print("[Bridge] Uploaded \(source) image (\(image.count / 1024)KB)")
     }
 
+    /// Sends a message with any number of pictures and files (multipart, one part per file).
+    func uploadFiles(text: String, files: [ChatAttachment], source: String = "iphone") async throws {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("upload"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        let boundary = "VisionClaude-\(UUID().uuidString)"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        var body = Data()
+        func add(_ string: String) { body.append(string.data(using: .utf8)!) }
+        for (key, value) in [("id", "ios-\(Date().timeIntervalSince1970)"), ("text", text), ("source", source)] {
+            add("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n")
+        }
+        for file in files {
+            let safe = file.name.replacingOccurrences(of: "\"", with: "_").replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+            add("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: \(file.mime)\r\n\r\n")
+            body.append(file.data)
+            add("\r\n")
+        }
+        add("--\(boundary)--\r\n")
+        request.httpBody = body
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 204 else {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let why = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw ClaudeBridgeError.serverError(statusCode: status, message: why ?? "Upload failed")
+        }
+        print("[Bridge] Uploaded \(files.count) file(s), \(body.count / 1024)KB")
+    }
+
     // MARK: - Gateway Mode (REST fallback)
 
     func chatREST(text: String, images: [Data] = []) async throws -> ChatResponse {

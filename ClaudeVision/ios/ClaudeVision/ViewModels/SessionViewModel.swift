@@ -810,12 +810,12 @@ class SessionViewModel: ObservableObject {
 
     // MARK: - Send Message
 
-    func sendText(_ text: String) async {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        await handleUserSpeech(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    func sendText(_ text: String, attachments: [ChatAttachment] = []) async {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
+        await handleUserSpeech(text.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
     }
 
-    private func handleUserSpeech(_ text: String) async {
+    private func handleUserSpeech(_ text: String, attachments: [ChatAttachment] = []) async {
         guard !isProcessing else {
             print("[Session] Busy with the last request; dropped: \"\(text)\"")
             return
@@ -838,16 +838,16 @@ class SessionViewModel: ObservableObject {
             self.startListening()
         }
 
-        transcript.append(TranscriptMessage(role: .user, text: text))
+        transcript.append(TranscriptMessage(role: .user, text: text, attachments: attachments.map(\.forTranscript)))
         currentTranscription = ""
         state = .thinking
         errorMessage = nil
 
-        let wantsLook = lookRequested || HomeAssistantClient.pointsAtSomething(text)
+        let wantsLook = attachments.isEmpty && (lookRequested || HomeAssistantClient.pointsAtSomething(text))
         lookRequested = false
 
         // Fast path: plain home commands go straight to Home Assistant.
-        if !wantsLook, !HomeAssistantClient.needsVision(text), !HomeAssistantClient.isPersonalQuestion(text),
+        if attachments.isEmpty, !wantsLook, !HomeAssistantClient.needsVision(text), !HomeAssistantClient.isPersonalQuestion(text),
            config.homeAssistantFirst, let haURL = config.homeAssistantBaseURL,
            !HomeAssistantClient.needsVision(text) {
             let token = HomeAssistantToken.load()
@@ -865,7 +865,7 @@ class SessionViewModel: ObservableObject {
         }
 
         // BETA: simple requests answered on the phone (never when the camera is wanted).
-        if !wantsLook, let reply = await betaQuickAnswer(text) {
+        if attachments.isEmpty, !wantsLook, let reply = await betaQuickAnswer(text) {
             transcript.append(TranscriptMessage(role: .assistant, text: reply))
             bridge.logLocalExchange(heard: text, said: reply, via: "on-device (beta)")
             lastReplyAsked = reply.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
@@ -898,7 +898,23 @@ class SessionViewModel: ObservableObject {
             source = "rayban"
         }
 
-        if bridge.mode == .channel {
+        if !attachments.isEmpty {
+            // Attachments replace the camera frame: the user chose what to show.
+            guard bridge.mode == .channel else {
+                errorMessage = "Attachments need the Mac connection (channel mode)."
+                isProcessing = false; state = .idle
+                return
+            }
+            do {
+                try await bridge.uploadFiles(text: fullText, files: attachments, source: "iphone")
+                print("[Session] Sent to channel: \"\(text)\" with \(attachments.count) attachment(s)")
+            } catch {
+                print("[Session] Attachment upload failed: \(error)")
+                BackgroundKeeper.shared.endTask("request")
+                errorMessage = "Couldn't send the attachment. \(error.localizedDescription)"
+                isProcessing = false; state = .idle
+            }
+        } else if bridge.mode == .channel {
             // Channel mode: send via WebSocket or HTTP upload
             if let imageData = image, imageData.count > 100_000 {
                 // Large images: use HTTP multipart (avoids base64 bloat)

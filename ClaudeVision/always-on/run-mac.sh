@@ -26,13 +26,26 @@ case "$(cat "$HOME/.claude/channels/visionclaude/claude-tier" 2>/dev/null)" in
   *)    MODEL=sonnet; EFFORT=medium ;;
 esac
 
+# One conversation for every launch: the same session id is resumed after a restart, a depth
+# change or a reboot, and it shows up as "AGENT Vision - Claude Session" in /resume.
+SESSION_NAME="AGENT Vision - Claude Session"
+SID_FILE="$HOME/.claude/channels/visionclaude/claude-session-id"
+mkdir -p "$(dirname "$SID_FILE")"
+[ -s "$SID_FILE" ] || uuidgen | tr 'A-Z' 'a-z' > "$SID_FILE"
+SID="$(tr -d '[:space:]' < "$SID_FILE")"
+if find "$HOME/.claude/projects" -name "$SID.jsonl" -print -quit 2>/dev/null | grep -q .; then
+  SESSION_ARGS="--resume $SID"
+else
+  SESSION_ARGS="--session-id $SID"
+fi
+
 # Start clean: an old session would hold the port.
 $T kill-session -t visionclaude 2>/dev/null
 pkill -f "claude .*--dangerously-load-development-channels server:visionclaude" 2>/dev/null
 sleep 2
 
 $T new-session -d -s visionclaude -x 200 -y 50 \
-  "caffeinate -i claude --model $MODEL --effort $EFFORT --dangerously-load-development-channels server:visionclaude"
+  "caffeinate -i claude --name '$SESSION_NAME' $SESSION_ARGS --model $MODEL --effort $EFFORT --dangerously-load-development-channels server:visionclaude"
 log "started tmux session visionclaude ($MODEL, $EFFORT effort)"
 
 pane() { $T capture-pane -p -t visionclaude 2>/dev/null; }

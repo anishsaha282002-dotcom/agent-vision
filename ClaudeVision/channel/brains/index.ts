@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { Journal, accessFrom, memoryBlock, recap, takeMemories } from './context'
 import { Codex, type CodexModel } from './codex'
+import { prepareAttachments, type Attachment } from './attachments'
 import { Gemini } from './gemini'
 
 export type BrainId = 'claude' | 'codex' | 'gemini'
@@ -27,7 +28,7 @@ const GEMINI_MODELS: Record<Tier, string> = {
 
 type Settings = { memoryFiles?: string[]; codex?: Partial<Record<Tier, CodexModel>>; gemini?: Partial<Record<Tier, string>> }
 
-export type Question = { id: string; text: string; source: string; imagePath?: string }
+export type Question = { id: string; text: string; source: string; files?: Attachment[] }
 
 export class Brains {
   provider: BrainId = 'claude'
@@ -83,7 +84,7 @@ export class Brains {
     const missed = recap(this.journal.all(), brain, fresh ? 0 : this.seen[brain])
     const now = Date.now()
     const asked = q.text.replace(/^\[Spoken request via Siri[^\]]*\]\n/, '')
-    this.journal.add({ ts: now, role: 'user', brain, text: asked || '(sent a photo)' })
+    this.journal.add({ ts: now, role: 'user', brain, text: asked || ((q.files?.length ?? 0) ? '(sent an attachment)' : '(empty)') })
     this.seen[brain] = now
     if (!missed) return q.text
     return [
@@ -137,12 +138,13 @@ export class Brains {
     const settings = this.settings()
     const access = accessFrom(this.opts.sessionDir)
     const instructions = this.instructions(brain, settings.memoryFiles ?? [])
-    const text = this.prepare(brain, q) || 'Describe what you see.'
+    const att = prepareAttachments(q.files ?? [], brain)
+    const text = (this.prepare(brain, q) + att.text) || 'Describe what you see.'
     const started = Date.now()
     try {
       const answer = brain === 'codex'
-        ? await this.codex.ask({ text, imagePath: q.imagePath, instructions, access, choice: { ...CODEX_MODELS[this.tier], ...settings.codex?.[this.tier] } })
-        : await this.gemini.ask({ text, imagePath: q.imagePath, instructions, access, model: settings.gemini?.[this.tier] ?? GEMINI_MODELS[this.tier] })
+        ? await this.codex.ask({ text, images: att.images, instructions, access, choice: { ...CODEX_MODELS[this.tier], ...settings.codex?.[this.tier] } })
+        : await this.gemini.ask({ text, inline: att.inline, instructions, access, model: settings.gemini?.[this.tier] ?? GEMINI_MODELS[this.tier] })
       this.opts.log(`${brain} (${this.tier}) answered in ${Date.now() - started} ms`)
       this.opts.reply(takeMemories(access, answer) || 'Done.', brain, q.id)
     } catch (e) {

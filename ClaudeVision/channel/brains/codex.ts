@@ -3,13 +3,16 @@
 // Codex setup, no web search, no network, no writes, and it can read only what the glasses
 // session may read.
 import { spawn, type ChildProcess } from 'child_process'
-import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import type { Access } from './context'
 
 /** `models` in order of preference; the first one this account offers is used, else Codex's default. */
 export type CodexModel = { models: string[]; effort: string }
+
+/** The one ChatGPT thread, resumed every time and shown under this name in Codex. */
+export const CODEX_THREAD_NAME = 'AGENT Vision - Codex Session'
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void }
 
@@ -118,14 +121,37 @@ export class Codex {
     }
   }
 
-  ask(req: { text: string; imagePath?: string; choice: CodexModel; instructions: string; access: Access }): Promise<string> {
+  private get threadFile(): string { return join(this.dir, 'codex-thread.json') }
+
+  /** Resume the saved thread; only when there is none (or Codex no longer has it) start one. */
+  private async openThread(cwd: string, instructions: string): Promise<void> {
+    let saved = ''
+    try { saved = JSON.parse(readFileSync(this.threadFile, 'utf8')).id ?? '' } catch {}
+    if (saved) {
+      try {
+        await this.call('thread/resume', { threadId: saved, cwd, approvalPolicy: 'never', developerInstructions: instructions })
+        this.threadId = saved
+        this.log('codex: resumed the saved thread')
+      } catch (e) {
+        this.log(`codex: saved thread not usable (${(e as Error).message}), starting a new one`)
+      }
+    }
+    if (!this.threadId) {
+      const { thread } = await this.call('thread/start', { cwd, approvalPolicy: 'never', developerInstructions: instructions })
+      this.threadId = thread.id
+      try { writeFileSync(this.threadFile, JSON.stringify({ id: thread.id }), { mode: 0o600 }) } catch {}
+    }
+    await this.call('thread/name/set', { threadId: this.threadId, name: CODEX_THREAD_NAME }).catch(() => {})
+  }
+
+  ask(req: { text: string; images?: string[]; choice: CodexModel; instructions: string; access: Access }): Promise<string> {
     const run = () => this.runTurn(req)
     const next = this.queue.then(run, run)
     this.queue = next.catch(() => {})
     return next
   }
 
-  private async runTurn(req: { text: string; imagePath?: string; choice: CodexModel; instructions: string; access: Access }): Promise<string> {
+  private async runTurn(req: { text: string; images?: string[]; choice: CodexModel; instructions: string; access: Access }): Promise<string> {
     const cwd = join(this.dir, 'codex-cwd')
     const rules = JSON.stringify(req.access)
     if (this.proc && rules !== this.configured) { this.proc.kill(); this.proc = null; this.threadId = '' }
@@ -138,10 +164,7 @@ export class Codex {
       const list = await this.call('model/list', {}).catch(() => null)
       this.offered = (list?.data ?? []).map((m: any) => m.model)
     }
-    if (!this.threadId) {
-      const { thread } = await this.call('thread/start', { cwd, approvalPolicy: 'never', developerInstructions: req.instructions })
-      this.threadId = thread.id
-    }
+    if (!this.threadId) await this.openThread(cwd, req.instructions)
     const answer = new Promise<string>((done, fail) => { this.turn = { done, fail, text: '' } })
     const timer = setTimeout(() => {
       this.log('codex: no answer in 90 s, restarting it')
@@ -152,7 +175,7 @@ export class Codex {
       this.log(`codex: ${model ?? 'default model'}, ${req.choice.effort} effort`)
       await this.call('turn/start', {
         threadId: this.threadId,
-        input: [{ type: 'text', text: req.text }, ...(req.imagePath ? [{ type: 'localImage', path: req.imagePath }] : [])],
+        input: [{ type: 'text', text: req.text }, ...(req.images ?? []).map(path => ({ type: 'localImage', path }))],
         ...(model ? { model } : {}),
         effort: req.choice.effort,
       })

@@ -1,5 +1,7 @@
 import SwiftUI
 import AVFoundation
+import PhotosUI
+import UniformTypeIdentifiers
 
 // MARK: - Anthropic Accent Color
 
@@ -16,6 +18,13 @@ struct ContentView: View {
     @State private var textInput = ""
     @State private var hasRequestedPermissions = false
     @State private var isTextFieldFocused = false
+    // Attachments (the + button)
+    @State private var pending: [ChatAttachment] = []
+    @State private var showCamera = false
+    @State private var showPhotoPicker = false
+    @State private var showFileImporter = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var attachError: String?
 
     var body: some View {
         ZStack {
@@ -60,7 +69,7 @@ struct ContentView: View {
                 } else {
                     TranscriptView(messages: viewModel.transcript, assistantName: viewModel.speakerName)
                         .frame(maxHeight: .infinity)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 16)
                         .padding(.top, 8)
                         .transition(.opacity)
                 }
@@ -90,6 +99,14 @@ struct ContentView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
+                // -- Attachments waiting to be sent --
+                if !pending.isEmpty {
+                    AttachmentTray(items: $pending)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+
                 // -- Text Input --
                 textInputBar
                     .padding(.horizontal, 16)
@@ -101,6 +118,34 @@ struct ContentView: View {
                     .padding(.bottom, 8)
             }
         }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
+                      maxSelectionCount: AttachmentMaker.maxCount, matching: .images)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            Task {
+                for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let made = AttachmentMaker.photo(data: data) { addPending(made) }
+                }
+                photoItems = []
+            }
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            for url in urls {
+                do { addPending(try AttachmentMaker.file(at: url)) }
+                catch { attachError = error.localizedDescription }
+            }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { image in
+                if let made = AttachmentMaker.photo(image, name: "Photo.jpg") { addPending(made) }
+            }
+            .ignoresSafeArea()
+        }
+        .alert("Can't attach that", isPresented: Binding(get: { attachError != nil }, set: { if !$0 { attachError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(attachError ?? "") }
         .sheet(isPresented: $showSettings) {
             SettingsView(
                 config: $viewModel.config,
@@ -168,11 +213,28 @@ struct ContentView: View {
 
     // MARK: - Send
 
+    private var canSend: Bool {
+        !textInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty
+    }
+
+    private func addPending(_ item: ChatAttachment) {
+        guard pending.count < AttachmentMaker.maxCount else {
+            attachError = "You can attach up to \(AttachmentMaker.maxCount) files at a time."
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.15)) { pending.append(item) }
+    }
+
     private func sendTextInput() {
+        guard canSend else { return }
+        // A request is already being answered: keep the attachments instead of dropping them.
+        if viewModel.isProcessing && !pending.isEmpty { return }
         let text = textInput
+        let files = pending
         textInput = ""
+        withAnimation(.easeInOut(duration: 0.15)) { pending = [] }
         triggerHaptic(.light)
-        Task { await viewModel.sendText(text) }
+        Task { await viewModel.sendText(text, attachments: files) }
     }
 
     // MARK: - Top Bar
@@ -454,30 +516,57 @@ struct ContentView: View {
     // MARK: - Text Input Bar
 
     private var textInputBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                TextField("Message...", text: $textInput, axis: .vertical)
-                    .lineLimit(1...4)
-                    .textFieldStyle(.plain)
-                    .foregroundStyle(.white)
-                    .tint(.anthropicOrange)
-                    .onSubmit { sendTextInput() }
-
-                if !textInput.isEmpty {
-                    Button(action: sendTextInput) {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundColor(Color.anthropicOrange)
-                            .symbolRenderingMode(.hierarchical)
-                    }
-                    .transition(.scale.combined(with: .opacity))
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .liquidGlassCapsule(interactive: true)
+        HStack(alignment: .bottom, spacing: 8) {
+            attachButton
+            composerField
         }
-        .animation(.easeInOut(duration: 0.15), value: textInput.isEmpty)
+    }
+
+    /// The + next to the field, like iMessage: camera, photo library or any file.
+    private var attachButton: some View {
+        Menu {
+            if CameraPicker.isAvailable {
+                Button { showCamera = true } label: { Label("Take Photo", systemImage: "camera") }
+            }
+            Button { showPhotoPicker = true } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
+            Button { showFileImporter = true } label: { Label("Choose File", systemImage: "folder") }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .liquidGlass(Circle(), interactive: true)
+        }
+        .accessibilityLabel("Attach")
+    }
+
+    private var composerField: some View {
+        // iMessage field: 17 pt text, 38 pt tall, send button inset 4 pt inside the right end.
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Message...", text: $textInput, axis: .vertical)
+                .font(.system(size: 17))
+                .lineLimit(1...5)
+                .textFieldStyle(.plain)
+                .foregroundStyle(.white)
+                .tint(.anthropicOrange)
+                .onSubmit { sendTextInput() }
+                .padding(.vertical, 8)
+
+            if canSend {
+                Button(action: sendTextInput) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundColor(Color.anthropicOrange)
+                        .symbolRenderingMode(.hierarchical)
+                }
+                .padding(.bottom, 4)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, canSend ? 4 : 14)
+        .liquidGlass(RoundedRectangle(cornerRadius: 19, style: .continuous), interactive: true)
+        .animation(.easeInOut(duration: 0.15), value: canSend)
     }
 
     // MARK: - Bottom Controls

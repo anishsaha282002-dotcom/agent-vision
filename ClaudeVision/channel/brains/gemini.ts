@@ -2,7 +2,7 @@
 // requests for personal accounts in June 2026). It has no access to this Mac beyond two
 // lookups that obey the same read rules as the glasses session.
 import { readFileSync } from 'fs'
-import { extname } from 'path'
+import type { Inline } from './attachments'
 import { readAllowed, searchNotes, type Access } from './context'
 
 const TOOLS = [{ functionDeclarations: [
@@ -23,12 +23,9 @@ export class Gemini {
 
   get fresh(): boolean { return this.history.length === 0 }
 
-  async ask(req: { text: string; imagePath?: string; model: string; instructions: string; access: Access }): Promise<string> {
+  async ask(req: { text: string; inline?: Inline[]; model: string; instructions: string; access: Access }): Promise<string> {
     const parts: any[] = [{ text: req.text }]
-    if (req.imagePath) {
-      const mime = extname(req.imagePath).toLowerCase() === '.png' ? 'image/png' : 'image/jpeg'
-      parts.push({ inlineData: { mimeType: mime, data: readFileSync(req.imagePath).toString('base64') } })
-    }
+    for (const i of req.inline ?? []) parts.push({ inlineData: i })
     const contents = [...this.history, { role: 'user', parts }]
     const base = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com'
     for (let step = 0; step < 5; step++) {

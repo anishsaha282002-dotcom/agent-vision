@@ -57,7 +57,8 @@ Switch who answers, and how hard it thinks, from the button at the top right of 
 | ChatGPT | Codex CLI, your ChatGPT sign-in | Luna, low | best Sol you have, medium | best Astra you have, high |
 | Gemini | Gemini API, your API key | Flash Lite | Flash | Pro |
 
-- **Claude's** choice restarts the glasses session (10 to 30 seconds, and it starts a fresh conversation).
+- **Claude's** choice restarts the glasses session (10 to 30 seconds) and resumes the same conversation. It is always the one session named "AGENT Vision - Claude Session" (its id is kept in `~/.claude/channels/visionclaude/claude-session-id`; delete that file to start over).
+- **ChatGPT** keeps one thread, "AGENT Vision - Codex Session", resumed after every restart. It lives in the app's own Codex folder (`~/.claude/channels/visionclaude/codex-home`), not your normal Codex history.
 - **ChatGPT** needs [Codex](https://developers.openai.com/codex) installed and `codex login`. Which models you get depends on your plan and Codex version; otherwise Codex's default is used.
 - **Gemini** needs a key from [Google AI Studio](https://aistudio.google.com/apikey) in `~/.claude/channels/visionclaude/.env` as `GEMINI_API_KEY=...`. Gemini CLI no longer serves personal accounts, so it isn't used. Google may use free-tier requests to improve its products.
 - **Shared awareness:** the server keeps the last conversations and gives whichever provider you switch to what it missed. Put memory files to load in `~/.claude/channels/visionclaude/brains.json`: `{"memoryFiles": ["/path/to/memory.md"]}`.

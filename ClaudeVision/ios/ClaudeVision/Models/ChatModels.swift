@@ -59,13 +59,16 @@ struct TranscriptMessage: Identifiable {
     let toolCalls: [ToolCallResult]
     /// Who answered, when that can differ from the current assistant name.
     var speaker: String?
+    /// Pictures and files sent with this message.
+    var attachments: [ChatAttachment] = []
 
     enum Role {
         case user
         case assistant
     }
 
-    init(role: Role, text: String, toolCalls: [ToolCallResult] = []) {
+    init(role: Role, text: String, toolCalls: [ToolCallResult] = [], attachments: [ChatAttachment] = []) {
+        self.attachments = attachments
         self.role = role
         self.text = text
         self.timestamp = Date()
