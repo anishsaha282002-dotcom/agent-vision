@@ -28,6 +28,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>claudevision</string>
+				<string>visionclaude</string>
 			</array>
 		</dict>
 	</array>
@@ -79,6 +80,10 @@
 		<string>_http._tcp</string>
 		<string>$(VC_WIFI_BONJOUR_SERVICE)</string>
 	</array>
+	<key>VCKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(VC_BUNDLE_ID)</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>INAlternativeAppNames</key>
 	<array>
 		<dict>

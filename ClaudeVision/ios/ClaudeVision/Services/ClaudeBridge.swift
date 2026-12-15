@@ -21,6 +21,9 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     var onStatus: ((String) -> Void)?
     var onThinking: ((String) -> Void)?
     var onStep: ((String, String, String?) -> Void)?   // kind, title, detail
+    var onAction: ((String, [String: Any]) -> Void)?   // id, action
+    var onApproval: ((Approval) -> Void)?
+    var onApprovalDone: ((String, String, String) -> Void)?   // id, behavior, by
     var onDisconnect: (() -> Void)?
 
     private var webSocket: URLSessionWebSocketTask?
@@ -306,10 +309,35 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
             case "step":
                 self.onStep?(json["kind"] as? String ?? "tool", json["title"] as? String ?? "Working", json["detail"] as? String)
 
+            case "action":
+                if let id = json["id"] as? String, let action = json["action"] as? [String: Any] { self.onAction?(id, action) }
+
+            case "approval":
+                if let a = (json["approval"] as? [String: Any]).flatMap(Approval.init(json:)) { self.onApproval?(a) }
+
+            case "approval_done":
+                self.onApprovalDone?(json["id"] as? String ?? "", json["behavior"] as? String ?? "", json["by"] as? String ?? "")
+
             default:
                 break
             }
         }
+    }
+
+    /// A small JSON message to the server over the open socket.
+    func sendJSON(_ object: [String: Any]) {
+        guard mode == .channel, isConnected, let webSocket,
+              let data = try? JSONSerialization.data(withJSONObject: object), let text = String(data: data, encoding: .utf8) else { return }
+        webSocket.send(.string(text)) { _ in }
+    }
+
+    /// Answers a permission request over the open socket. False when the socket is down (the caller falls back to HTTP).
+    func sendApproval(id: String, behavior: String, by: String) -> Bool {
+        guard mode == .channel, isConnected, let webSocket,
+              let data = try? JSONSerialization.data(withJSONObject: ["type": "approval", "id": id, "behavior": behavior, "by": by]),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        webSocket.send(.string(text)) { _ in }
+        return true
     }
 
     // MARK: - Send Messages

@@ -104,7 +104,7 @@ else
   {
     echo "// Written by setup.sh — your machine only (ignored by git)."
     echo "DEVELOPMENT_TEAM = $TEAM"
-    echo "PRODUCT_BUNDLE_IDENTIFIER = $BUNDLE"
+    echo "VC_BUNDLE_ID = $BUNDLE"
     if [[ "$WIFI" == "YES" ]]; then
       echo "VC_WIFI_STREAMING = YES"
       echo "CODE_SIGN_ENTITLEMENTS = ClaudeVision/ClaudeVision-WiFi.entitlements"

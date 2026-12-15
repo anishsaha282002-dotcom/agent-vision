@@ -243,6 +243,7 @@ struct ContentView: View {
     /// Live text, banners, attachments, the message field and the mic, floating on the background.
     private var bottomContent: some View {
         VStack(spacing: 0) {
+            ApprovalBar(center: ApprovalCenter.shared)
             if let toastMessage = viewModel.codeToastMessage, let detectedCode = viewModel.codeToastDetectedCode {
                 codeToastBanner(message: toastMessage, code: detectedCode)
                     .padding(.bottom, 6)

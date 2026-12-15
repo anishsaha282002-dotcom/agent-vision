@@ -14,6 +14,8 @@ enum TestHooks {
         config.gatewayPort = Int(env["VC_PORT"] ?? "") ?? config.gatewayPort
         config.channelToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         config.homeAssistantURL = ""
+        if let brain = env["VC_BRAIN"] { config.brainProvider = brain }
+        if env["VC_PHONE_ACTIONS"] == "1" { config.allowPhoneActions = true }
         if env["VC_DIGEST"] == "1" { config.notes.dailyNote = true }
         config.beta = BetaFeatures()
         let on = Set((env["VC_BETA"] ?? "").split(separator: ",").map(String.init))

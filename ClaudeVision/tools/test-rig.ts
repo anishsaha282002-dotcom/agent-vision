@@ -77,11 +77,24 @@ server.stdout!.on('data', (chunk) => {
     const line = buffer.slice(0, nl); buffer = buffer.slice(nl + 1)
     let msg: any
     try { msg = JSON.parse(line) } catch { continue }
+    if (msg.id && msg.result?.content) { log('TOOL RESULT ←', JSON.stringify(msg.result.content).slice(0, 140)); continue }
+    if (msg.method === 'notifications/claude/channel/permission') { log('VERDICT ←', msg.params.request_id, msg.params.behavior); continue }
     if (msg.method !== 'notifications/claude/channel') continue
     const { content, meta } = msg.params
     const said = String(content).split('\n')[0]
     log('got ←', JSON.stringify(content), `(${meta.source})`)
-    if (/^think/i.test(said)) {
+    if (/phone-action-test/i.test(String(content))) {
+      // Plays Claude asking the phone to do things.
+      const kind = /reminder/i.test(String(content)) ? { kind: 'reminder', title: 'Call the plumber', due: '2030-01-02T15:00:00-05:00' } : { kind: 'notify', title: 'Rig says hi', body: 'A notification asked for by the assistant.' }
+      send({ id: ++nextId, method: 'tools/call', params: { name: 'phone_action', arguments: kind } })
+      setTimeout(() => reply('Asked your phone.', meta.message_id), 500)
+    } else if (/permission-test/i.test(String(content))) {
+      // Plays Claude Code asking for permission ("permission-test" in the text; "bash" in it picks a shell command).
+      const bash = /bash|command/i.test(String(content).split('permission-test')[1] ?? '')
+      send({ method: 'notifications/claude/channel/permission_request', params: { request_id: 'abcde', tool_name: bash ? 'Bash' : 'Edit',
+        description: bash ? 'Remove the build folder' : 'Update the plan', input_preview: bash ? '{"command":"rm -rf build"}' : '{"file_path":"/Users/x/plan.md"}' } })
+      setTimeout(() => reply('Waiting for your OK.', meta.message_id), 400)
+    } else if (/^think/i.test(said)) {
       // Plays a model that reasons in <think> tags before the spoken answer.
       setTimeout(() => reply('<think>The user wants the plan. I should check the notes first, then answer briefly.</think>Here is the plan for Friday: ship the dashboard.', meta.message_id), 900)
     } else if (String(content).includes('[Open microphone') && /tv|background/i.test(said)) {

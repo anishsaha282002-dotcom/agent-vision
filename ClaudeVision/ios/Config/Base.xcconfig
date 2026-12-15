@@ -2,7 +2,7 @@
 // Local.xcconfig.example to Local.xcconfig and edit that (git ignores it).
 
 DEVELOPMENT_TEAM =
-PRODUCT_BUNDLE_IDENTIFIER = com.example.visionclaude
+VC_BUNDLE_ID = com.example.visionclaude
 
 // NO  = Bluetooth Classic video. Works with a free Apple ID (Personal Team).
 // YES = Wi-Fi video (higher quality). Needs a paid Apple Developer Program team,
@@ -15,6 +15,10 @@ CODE_SIGN_ENTITLEMENTS = ClaudeVision/ClaudeVision.entitlements
 CODE_SIGN_STYLE = Automatic
 
 #include? "Local.xcconfig"
+
+// The app, the watch app and the extensions all build their ids from VC_BUNDLE_ID (set it in Local.xcconfig).
+PRODUCT_BUNDLE_IDENTIFIER = $(VC_BUNDLE_ID)
+VC_APP_GROUP = group.$(VC_BUNDLE_ID)
 
 // Derived from VC_WIFI_STREAMING (after Local.xcconfig, so your choice wins). Info.plist lists this
 // Bonjour service: "_bonjour._tcp" turns on Meta's Wi-Fi video; the duplicate "_http._tcp" is a no-op.

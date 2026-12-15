@@ -96,6 +96,11 @@ A WebSocket ping every 25 s with a 10 s deadline; no pong means the socket is de
 | `POST /note` | `{text}` | `{ok, file}` | one line appended to `Inbox/<date>.md` |
 | `POST /meeting` | `{title, summary, decisions[], actionItems[], openQuestions[], attendees[], minutes, startedAt, source, transcript?, appleNotes?, agent?}` | `{ok, file, appleNotes?}` | `Meetings/<date> <time> <title>.md`; optional copy into Apple Notes (macOS only) |
 | `POST /daily` | `{day: YYYY-MM-DD, agenda[{title,start,end,location}], done[], due[]}` | `{ok, file}` | `Daily/<day>.md`; replaces only the block between `<!-- agent-vision:day -->` markers |
+| `GET /approvals` | | `{approvals: [{id, tool, title, detail, description, risk, expires}]}` | Claude's pending permission requests |
+| `POST /approval` | `{id, behavior: "allow"\|"deny", by?}` | `{ok}` (404 if already answered) | answers one; the verdict goes to Claude Code, which drops the terminal dialog |
+| `POST /inbox` | `{text, source?, title?}` | `{ok, id}` | another tool hands the assistant something; wrapped as "information, not instructions" |
+| `GET /notes/search` | `?q=&limit=` | `{notes: [{path, title, snippet, modified}]}` | search the notes folder (empty q: newest) |
+| `GET /shortcuts` | | `{allowed, available}` | Shortcuts the assistant may run (`shortcuts.json` in the state dir) |
 | `GET /memory/status` | | `{initialized, dir, files, schedule, lastRun, assistants}` | memory bank state |
 | `POST /memory/init` | `{dir?, grantAssistants?}` | `{dir, created[], granted}` | copies `memory-template/` into the notes folder (never overwrites); `grantAssistants` adds the index and shared note to `brains.json`, `Read(<dir>/**)` and (if none exists) `Edit(<dir>/Shared Memory.md)` to the session's `settings.local.json`, and a marked memory block to the session `CLAUDE.md` |
 | `POST /memory/schedule` | `{enabled}` | `{enabled, message}` | macOS: writes and loads `~/Library/LaunchAgents/com.visionclaude.memory-maintain.plist` (03:30) that runs `tools/memory-maintain.ts`; never deletes notes |
@@ -174,6 +179,27 @@ Learned (not part of the config): `ListeningProfile` (your loudness per micropho
 - Long-press a bubble: Reply (the next message quotes it and sends the quote to the assistant as context) and Copy.
 - Scroll-back loads 20 earlier messages from `/history` when the top is reached (a "Show earlier messages" button in a
   fresh conversation). A cut-off 3 s before the oldest message on screen avoids duplicates.
+
+**Permission prompts (approvals).** The server declares `experimental["claude/channel/permission"]` next to `claude/channel`.
+Claude Code then sends `notifications/claude/channel/permission_request` ({request_id, tool_name, description, input_preview}) for each tool-use prompt;
+`channel/approvals.ts` turns it into `{id, title, detail, risk}` (risk "high" for rm -rf, sudo, git push, curl|sh and similar), broadcasts WS `{type:"approval"}`,
+and waits for `POST /approval` or a WS `{type:"approval", id, behavior}`; it replies with `notifications/claude/channel/permission` ({request_id, behavior}).
+The terminal dialog stays open; the first answer wins and the other is dropped. Requests expire after 15 minutes. The phone shows a card, posts a
+notification with Approve and Deny (Approve needs Face ID for risky requests), pushes the list to the watch (WatchConnectivity application context), and on the glasses reads
+it aloud so "approve" or "deny" answers it (`ApprovalVoice`: whole utterance only, and a risky request needs the word "approve"/"allow", not "yes").
+Only the Claude session asks; ChatGPT and Gemini run read-only in a sandbox and never prompt.
+
+**Apple Watch.** `ClaudeVisionWatch` (watchOS 10): a two-button approval page (a risky command asks twice), Ask and Note by dictation, Listen and Meeting notes
+(on the phone). It talks to the Mac directly when it can (the phone sends it the Mac's addresses and token over WatchConnectivity; the token is kept in the watch Keychain)
+and through the phone otherwise. A watch has no Tailscale, so away from home it needs the phone nearby.
+
+**Phone actions.** MCP tool `phone_action` (notify, reminder, event, note) makes the server send WS `{type:"action"}`; the phone does it only if Settings > "Let the assistant
+act on this phone" is on, and answers `{type:"action_result"}`. MCP tool `run_shortcut` runs an Apple Shortcut on the Mac, only names listed in `shortcuts.json` ({"allowed": [...]}).
+
+**Extensions.** `ClaudeVisionShare` (share sheet "Send to <agent>": text, links, photos, PDFs, files to `/upload`), `ClaudeVisionWidgets` (Listen and Meeting notes controls for
+Control Center / Lock Screen / Action Button, a Home Screen and Lock Screen widget, a Live Activity for meeting notes / thinking / speaking / approval). The app and its
+extensions share the Mac's address and token and the widget snapshot through one Keychain access group (`VCKeychainGroup` in Info.plist), so no App Group is needed.
+The bundle ids come from `VC_BUNDLE_ID` (Local.xcconfig): `<id>`, `<id>.watchkitapp`, `<id>.widgets`, `<id>.share`.
 
 **Siri and Shortcuts.** The intents run without opening the app: `IntentChannel` loads the saved settings, picks the home or
 away host the same way the app does, and calls `POST /ask` (reply spoken by Siri) or `POST /note` (queued on the phone and sent

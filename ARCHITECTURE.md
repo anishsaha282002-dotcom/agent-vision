@@ -69,6 +69,8 @@ Meta's SDK uses Wi-Fi for camera streaming only when the app has the Hotspot Con
 | `/note`, `/meeting`, `/daily`, `/notes`, `/notes/config` | token | notes, meeting notes, the daily vault note, the notes folder |
 | `/log` | token | requests the phone answered itself |
 | `/memory/status`, `/memory/init`, `/memory/schedule` | token | memory bank: starter notes, assistant access, nightly cleanup |
+| `/approvals`, `/approval` | token | Claude's pending permission requests, and answering one |
+| `/inbox`, `/notes/search`, `/shortcuts` | token | webhook in, note search, Shortcuts the assistant may run |
 | `/send-sms` | token + loopback + `VISIONCLAUDE_ENABLE_IMESSAGE=1` | dashboard iMessage sender, off by default |
 
 ## Assistants and shared memory (`channel/brains/`)
@@ -90,6 +92,10 @@ Quick notes, live meeting notes (on-device transcription, text only, summary by 
 ## Memory bank (`channel/memory.ts`, `memory-template/`, `tools/memory-maintain.ts`)
 
 Settings → Memory Bank asks the Mac to copy a starter set of Markdown notes (`MEMORY.md` index, `Shared Memory.md`, `People/`, `Projects/`, `Reference/`) into the notes folder without overwriting anything, and optionally lets the assistants use it (index and shared note loaded for ChatGPT/Gemini, read rule for Claude, one editable note, a marked memory block in the session `CLAUDE.md`). An optional launchd job runs `memory-maintain.ts` at 03:30: old days and quick notes move into `Archive/`, repeated lines leave `Shared Memory.md` for an archive file, and the Recent links in `MEMORY.md` are refreshed. Nothing is deleted.
+
+## Approvals, watch and extensions
+
+`channel/approvals.ts` relays Claude Code's permission prompts (channel capability `claude/channel/permission`); `Services/ApprovalCenter.swift` shows them as a card, a notification with Approve/Deny and a spoken prompt on the glasses, and `WatchLink` mirrors them to `ClaudeVisionWatch`. `phone_action` and `run_shortcut` (MCP tools), `/inbox`, `/notes/search` and `/shortcuts` are the Mac-to-phone and outside-world bridges. Extensions: share sheet, widgets/controls/Live Activity (see docs/PORTING.md).
 
 ## Siri and Shortcuts (`Services/AgentIntents.swift`)
 

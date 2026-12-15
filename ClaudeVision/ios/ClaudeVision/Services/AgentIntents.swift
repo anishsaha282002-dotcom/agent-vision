@@ -38,7 +38,7 @@ enum IntentChannel {
         }
     }
 
-    private static func post(_ path: String, _ body: [String: Any], timeout: TimeInterval) async throws -> [String: Any] {
+    static func post(_ path: String, _ body: [String: Any], timeout: TimeInterval) async throws -> [String: Any] {
         let config = try await reachable()
         var request = URLRequest(url: config.baseURL.appendingPathComponent(path))
         request.httpMethod = "POST"
@@ -75,17 +75,6 @@ enum IntentChannel {
     }
 }
 
-/// What an intent that must open the app asks it to do once it is up and connected.
-enum IntentLaunch {
-    static let key = "PendingIntentAction"
-    static func request(_ action: String) { UserDefaults.standard.set(action, forKey: key) }
-    static func take() -> String? {
-        let action = UserDefaults.standard.string(forKey: key)
-        if action != nil { UserDefaults.standard.removeObject(forKey: key) }
-        return action
-    }
-}
-
 struct AskAgentIntent: AppIntent {
     static var title: LocalizedStringResource = "Ask your agent"
     static var description = IntentDescription("Ask your assistant anything and hear the answer. Works without opening the app.")
@@ -119,28 +108,6 @@ struct AddNoteIntent: AppIntent {
     }
 }
 
-struct OpenAgentIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open and listen"
-    static var description = IntentDescription("Opens the app, connects to your Mac and starts listening.")
-    static var openAppWhenRun = true
-
-    func perform() async throws -> some IntentResult {
-        IntentLaunch.request("listen")
-        return .result()
-    }
-}
-
-struct StartMeetingNotesIntent: AppIntent {
-    static var title: LocalizedStringResource = "Start meeting notes"
-    static var description = IntentDescription("Opens the app and starts taking meeting notes on this iPhone. The audio isn't kept.")
-    static var openAppWhenRun = true
-
-    func perform() async throws -> some IntentResult {
-        IntentLaunch.request("meeting")
-        return .result()
-    }
-}
-
 struct AgentShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: AskAgentIntent(),
@@ -152,6 +119,9 @@ struct AgentShortcuts: AppShortcutsProvider {
         AppShortcut(intent: AddNoteIntent(),
                     phrases: ["Take a note with \(.applicationName)", "Note this with \(.applicationName)"],
                     shortTitle: "Take a note", systemImageName: "note.text")
+        AppShortcut(intent: FindNoteIntent(),
+                    phrases: ["Find a note with \(.applicationName)", "Look up a note with \(.applicationName)"],
+                    shortTitle: "Find a note", systemImageName: "magnifyingglass")
         AppShortcut(intent: StartMeetingNotesIntent(),
                     phrases: ["Start meeting notes with \(.applicationName)"],
                     shortTitle: "Meeting notes", systemImageName: "person.2.wave.2")

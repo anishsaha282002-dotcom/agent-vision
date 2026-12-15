@@ -47,6 +47,10 @@ struct ClaudeConfig: Codable {
     var notes = NotesSettings()
     /// What the assistant is called on screen. Empty: the wake word, capitalised.
     var agentName: String = ""
+    /// Lets the assistant ask this phone for a notification, reminder, calendar event or note (off until you turn it on).
+    var allowPhoneActions = false
+    /// Titles of recent notes in Spotlight.
+    var spotlightNotes = false
     var assistantName: String {
         let own = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !own.isEmpty { return own }
@@ -151,6 +155,17 @@ struct ClaudeConfig: Codable {
         if let data = try? JSONEncoder().encode(self) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
         }
+        shareConnection()
+    }
+
+    /// The share sheet, widgets and controls run outside the app; they read this copy from the shared Keychain group.
+    func shareConnection() {
+        var hosts: [String] = []
+        if hostIsUsable { hosts.append(cleanHost) }
+        if awayHostIsUsable { hosts.append(cleanAwayHost) }
+        guard !hosts.isEmpty, !trimmedToken.isEmpty else { return }
+        let c = SharedConnection(hosts: hosts, port: safePort, token: trimmedToken, agent: assistantName)
+        if SharedConnection.load() != c { c.save() }
     }
 
     static func load() -> ClaudeConfig {
@@ -222,7 +237,7 @@ extension ClaudeConfig {
         case gatewayHost, gatewayPort, videoFrameInterval, videoJPEGQuality, speechPauseThreshold
         case elevenLabsAPIKey, elevenLabsVoiceId, channelToken, awayHost
         case homeAssistantURL, homeAssistantFirst, filmingMode, homeAssistantVoice, listenMode, wakeWord
-        case appleVoiceId, appleBackupVoiceId, beta, ttsProvider, brainProvider, brainTier, listening, agentName, notes
+        case appleVoiceId, appleBackupVoiceId, beta, ttsProvider, brainProvider, brainTier, listening, agentName, notes, allowPhoneActions, spotlightNotes
     }
 
     func encode(to encoder: Encoder) throws {
@@ -245,6 +260,8 @@ extension ClaudeConfig {
         try c.encode(beta, forKey: .beta)
         try c.encode(listening, forKey: .listening)
         try c.encode(agentName, forKey: .agentName)
+        try c.encode(allowPhoneActions, forKey: .allowPhoneActions)
+        try c.encode(spotlightNotes, forKey: .spotlightNotes)
         try c.encode(notes, forKey: .notes)
         try c.encode(ttsProvider, forKey: .ttsProvider)
         try c.encode(brainProvider, forKey: .brainProvider)
@@ -281,6 +298,8 @@ extension ClaudeConfig {
         listening = try c.decodeIfPresent(ListeningSettings.self, forKey: .listening) ?? listening
         agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? agentName
         notes = try c.decodeIfPresent(NotesSettings.self, forKey: .notes) ?? notes
+        allowPhoneActions = try c.decodeIfPresent(Bool.self, forKey: .allowPhoneActions) ?? false
+        spotlightNotes = try c.decodeIfPresent(Bool.self, forKey: .spotlightNotes) ?? false
         ttsProvider = try c.decodeIfPresent(String.self, forKey: .ttsProvider) ?? ttsProvider
         brainProvider = try c.decodeIfPresent(String.self, forKey: .brainProvider) ?? brainProvider
         brainTier = try c.decodeIfPresent(String.self, forKey: .brainTier) ?? brainTier
