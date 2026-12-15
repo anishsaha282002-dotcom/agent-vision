@@ -1,0 +1,211 @@
+# Porting guide
+
+Everything another developer needs to rebuild the phone app on another platform (Android first, but the
+notes apply to any OS) or to run the Mac-side server somewhere else. Read [ARCHITECTURE.md](../ARCHITECTURE.md)
+first for the big picture; this file is the reference.
+
+Last reviewed: 2026-12-15. The iOS app is the reference implementation.
+
+## 1. What exists
+
+```
+glasses ──BT/Wi-Fi──▶ phone app ──WebSocket + HTTP──▶ channel server (Bun/TypeScript) ──▶ assistant(s)
+                       (SwiftUI)                       ClaudeVision/channel/server.ts       Claude Code (MCP)
+                                                                                            ChatGPT (Codex CLI)
+                                                                                            Gemini (REST)
+```
+
+- **Server** (`ClaudeVision/channel/`): platform independent. Runs wherever Bun runs (macOS, Linux). A port of the
+  phone app does not need to touch it. A port of the *server* needs Claude Code, the Codex CLI and/or a Gemini key.
+- **Phone app** (`ClaudeVision/ios/`): the only platform-specific part. It owns the microphone, speech recognition,
+  wake word, text to speech, glasses, calendar/reminders and the UI.
+- **Protocol between them** is plain JSON over WebSocket and HTTP (section 3). Implement that and the server cannot tell
+  which OS the phone runs.
+
+## 2. Phone app: modules and what each must do
+
+| iOS file | Job | Port notes |
+|---|---|---|
+| `Services/ClaudeBridge.swift` | WebSocket, home/away host choice, reconnect, ping, uploads, `/history`, `/notes*` calls | Any WebSocket + HTTP client. Keep the behaviours in section 5. |
+| `Services/SpeechManager.swift` | Always-on mic, on-device recognition, pause detection, TTS (Apple, ElevenLabs, Home Assistant), earcons | Android: `SpeechRecognizer` (on-device) or a Whisper-class model; `TextToSpeech`. |
+| `Services/PauseHeuristics.swift` | When has the user finished talking: transcript wait + real silence (`VoiceActivity`) | Pure logic, copy as is. |
+| `Services/ListeningProfile.swift` | Distant-voice filter, learning, settings | Pure logic, copy as is. |
+| `ViewModels/SessionViewModel.swift` | The state machine: standby / listening / thinking / speaking, wake word, armed windows, notes commands, steps, replies | The core. Port its rules, not its Combine plumbing. |
+| `Services/NoteCommands.swift` | Parse spoken commands (quick note, start/stop meeting notes, reminders, calendar events), redaction, chunking, work hours | Pure logic. Date finding uses `NSDataDetector`; use a date parser such as ML Kit Entity Extraction or Duckling on Android. |
+| `Services/MeetingNotes.swift` | Live meeting text, summary, queue for unsent notes | Summary uses Apple's on-device model; use Gemini Nano / AICore or any local model. |
+| `Services/MeetingScheduler.swift`, `AppleSync.swift`, `CallWatcher.swift` | Calendar, Reminders, call-ended detection | See the mapping table below. |
+| `Services/BackgroundKeeper.swift` | Stay alive with the screen locked | Android: a foreground service with a microphone type and a persistent notification. |
+| `Services/RayBanManager.swift` | Meta glasses session, camera on demand, button events | Meta's Wearables toolkit; Android has its own DAT SDK. |
+| `Services/Attachments.swift` | Photos, camera, files -> multipart upload | Any file picker. |
+| `Views/*` | Chat UI | See section 7. |
+
+### Apple API to Android (and general) equivalents
+
+| iOS | Used for | Android / generic |
+|---|---|---|
+| `SpeechAnalyzer`, `SFSpeechRecognizer` (on-device) | live transcription | `SpeechRecognizer` with on-device model, or Whisper/Vosk |
+| `AVAudioEngine`, `AVAudioSession` (`playAndRecord`, `voiceChat`) | always-on mic, echo cancellation | `AudioRecord` with `VOICE_COMMUNICATION` source, `AcousticEchoCanceler`, `NoiseSuppressor` |
+| silent looping `AVAudioPlayer` + `audio` background mode | keep the app running locked | foreground service (type `microphone`) |
+| `AVCaptureDevice.microphoneModes` (Voice Isolation) | filter other voices | vendor effects; no standard API |
+| `FoundationModels` (`LanguageModelSession`, `@Generable`) | meeting summary, quick answers | Gemini Nano via AICore / ML Kit GenAI, or a small local model |
+| `EventKit` (events, reminders) | calendar prompts, voice events and reminders | `CalendarContract`; reminders via Google Tasks API or `CalendarContract` tasks |
+| `CallKit` `CXCallObserver` | "a call just ended" | `TelephonyCallback` / `PhoneStateListener` (needs `READ_PHONE_STATE`) |
+| `UNUserNotificationCenter` (actions, time-sensitive) | "Take notes for X?" | notification with action buttons, high priority channel |
+| Keychain | channel token, API keys | Keystore / EncryptedSharedPreferences |
+| `NWPathMonitor` | reconnect on Wi-Fi/cellular change | `ConnectivityManager.NetworkCallback` |
+| Liquid Glass (`glassEffect`), `safeAreaBar`, scroll edge effect | glass controls over a scrolling thread | Material 3 with blur (`RenderEffect`), edge fade |
+| Siri Shortcuts calling `POST /ask` (see `ava-siri`) | voice assistant entry | App Actions / Assistant routines calling the same endpoint |
+
+## 3. Wire protocol
+
+Base URL `http://<host>:18790`, WebSocket `ws://<host>:18790/ws`. Every endpoint except `/health` and `/local-ip`
+needs `Authorization: Bearer <token>` (token file `~/.claude/channels/visionclaude/.channel-token`, entered once in
+the app). Peers must be on a private network (home LAN, loopback, Tailscale).
+
+### WebSocket `/ws`
+
+Server to phone (JSON text frames):
+
+| `type` | fields | meaning |
+|---|---|---|
+| `status` | `status: "connected"` | sent on open; the app marks itself connected |
+| `reply` | `id`, `text`, `audio_url?` | the spoken answer. `id` is the id the phone sent. `audio_url` is a short-lived signed path on the same host (TTS made by the server). Without it the phone speaks `text` itself. |
+| `step` | `id`, `kind` (`thinking`/`tool`/`note`), `title`, `detail?` | something the assistant did while working; shown folded between bubbles |
+| `thinking` | `text` | legacy, unused |
+
+The reply text `(ignore)` (case and punctuation insensitive) means "this speech was not meant for you": drop the
+message from the chat, say nothing, go back to listening.
+
+Phone to server: `{ "id": "ios-<epoch>", "text": "...", "source": "iphone" | "rayban", "image": "<base64 jpeg>?" }`.
+A WebSocket ping every 25 s with a 10 s deadline; no pong means the socket is dead (see section 5).
+
+### HTTP
+
+| Method, path | Body / query | Response | Notes |
+|---|---|---|---|
+| `GET /health` | | `{status, mode, clients, tts, imessage, auth}` | no auth |
+| `POST /upload` | multipart: `id`, `text`, `source`, 0 to 10 `file` parts (any type, 25 MB each) | 204 | saved under the inbox folder; Claude gets paths, ChatGPT/Gemini get what they can read (`brains/attachments.ts`) |
+| `POST /message` | `{text, source?, id?}` | `{ok, id, clients}` | text only |
+| `POST /ask` | `{text, task?}` | `{ok, id, reply}` | quiet: the reply goes only to the caller, 55 s timeout; for Siri Shortcuts |
+| `GET /brain`, `POST /brain` | `{provider: claude|codex|gemini, tier: fast|balanced|deep}` | provider list and current choice | Claude choice restarts the session (it resumes the same conversation) |
+| `GET /history` | `before` (epoch ms), `limit` (1 to 50) | `{turns:[{ts,role,brain,text}], more}` | scroll-back; oldest first; last 2,000 turns |
+| `POST /log` | `{heard, said, via}` | | requests the phone answered itself, for the shared history |
+| `GET /notes` | | `{dir}` | folder notes are saved to |
+| `POST /notes/config` | `{dir}` | `{dir}` or `{error}` | folder must be inside the home directory, never `.ssh`, `.claude`, `Library`, ... |
+| `POST /note` | `{text}` | `{ok, file}` | one line appended to `Inbox/<date>.md` |
+| `POST /meeting` | `{title, summary, decisions[], actionItems[], openQuestions[], attendees[], minutes, startedAt, source, transcript?, appleNotes?, agent?}` | `{ok, file, appleNotes?}` | `Meetings/<date> <time> <title>.md`; optional copy into Apple Notes (macOS only) |
+| `POST /daily` | `{day: YYYY-MM-DD, agenda[{title,start,end,location}], done[], due[]}` | `{ok, file}` | `Daily/<day>.md`; replaces only the block between `<!-- agent-vision:day -->` markers |
+| `GET /files/<name>` | signed URL | audio | TTS audio |
+| `GET /activity`, `POST /config/tts` | | | dashboard |
+
+All text stored by `/note`, `/meeting`, `/daily` passes through `redact()` (`channel/notes.ts`): Luhn-valid card
+numbers, ID numbers, key patterns (`sk-`, `ghp_`, `AKIA`, `xox*`, JWTs), long tokens, and "password/pin/token is X".
+The phone redacts before it sends too (`Redactor` in `NoteCommands.swift`); keep both.
+
+### Server internals worth knowing
+
+- `brains/index.ts` routes a request to the chosen assistant and keeps a shared conversation journal
+  (`~/.claude/channels/visionclaude/history.jsonl`) so switching assistants keeps context.
+- Claude is the running Claude Code session (MCP `notifications/claude/channel`; the `reply` tool answers). Its
+  session id is fixed in `claude-session-id` and resumed on every start (`always-on/run-mac.sh`).
+- `activity.ts` tails that session's transcript file for tool calls and "notes to self" and sends them as `step`
+  messages while a request is in flight. Claude Code stores its thinking text empty, so thinking is only shown for
+  ChatGPT (reasoning summaries) and for text inside `<think>` tags.
+- State files in `~/.claude/channels/visionclaude/`: `.channel-token`, `.env`, `brain.json`, `brains.json`,
+  `claude-session-id`, `claude-tier`, `codex-thread.json`, `codex-home/`, `history.jsonl`, `notes.json`, `inbox/`,
+  `server.log` (token redacted).
+
+## 4. Settings the app persists (`ClaudeConfig`, JSON in UserDefaults)
+
+Secrets (channel token, ElevenLabs key, Home Assistant token) live in the Keychain, never in this JSON. Decoding must
+use "default if missing" for every key so older saves load.
+
+`gatewayHost`, `gatewayPort` (18790), `awayHost` (tailnet name; must be a name, not an IP, because of iOS App Transport
+Security), `speechPauseThreshold` (2.0 s, slider 0.5 to 4.0), `listenMode` (`always` | `wake`), `wakeWord`, `agentName`
+(empty means the wake word), `ttsProvider` (`iphone` | `elevenlabs` | `homeassistant`), `brainProvider`, `brainTier`,
+`beta` (feature flags), `listening` (distant-voice and stay-silent settings), `notes` (quick note word, announce,
+transcript, calendar, auto-start, skip words, calls, work hours, Apple apps).
+
+Learned (not part of the config): `ListeningProfile` (your loudness per microphone, strictness, follow-up window),
+`NoteOffersHandled`, `DailyDigestAt`, pending notes file, meeting-in-progress file.
+
+## 5. Behaviours that are easy to get wrong
+
+**Connection (the app froze after idle in the first versions).**
+1. Probe home and away `/health` at the same time. Home gets 1.5 s (a LAN answers at once or never); away gets 8 s
+   (a sleeping VPN tunnel needs seconds to wake). Home wins if it answers; if neither does, use the last route that worked.
+2. Ping every 25 s; no answer in 10 s means the socket is dead (the OS reports a dead TCP socket minutes late), so drop
+   it and reconnect. Also check the connection when the app returns to the foreground.
+3. Before sending, wait up to 10 s for a connection and say "Can't reach your Mac" instead of sending into a dead socket.
+4. Keep the app alive in the background (silent audio playing in a **playback-capable, active** audio session; a
+   category that isn't, such as the default ambient one, does not keep the app alive). Never stop that audio when the mic
+   fails to start in the background (the OS refuses new recordings there); retry the mic every 15 s instead.
+5. Remove the input tap before installing a new one: a failed start leaves it behind and the second install crashes.
+
+**Listening.**
+- The mic stays on while connected; only the recognition request starts and stops. Speech recognizers end themselves after
+  silence or about a minute: start a new request and keep the text so far.
+- Send a request only when the transcript has been still for the pause **and** the microphone has heard about 0.9 s of real
+  silence (capped at 5 s so a loud room cannot hold a request open). The recognizer lags and restarts, so transcript
+  timing alone cuts people off.
+- Wake word: speech counts if it starts (or ends) with it. After the bare wake word or a button press you have 10 s. After a
+  reply there is a follow-up window (default 25 s, learned between 8 and 40 s) in which no wake word is needed.
+- Only speech that is *certainly yours* (wake word in it, or button press) can start notes, reminders or events, and only
+  that speech trains the loudness profile. Follow-up speech can be filtered as "distant" (quieter than about a third to
+  half of your usual level) and can carry the "you may stay silent" hint to the assistant.
+
+**Notes.**
+- Live meeting text is kept in memory and in a protected file; audio is never stored. A meeting left open when the app is
+  closed is finished and sent the next time the app connects.
+- Under 40 words: save what was said as the summary. Over 2,800 characters: summarise in chunks, then summarise the
+  summaries (small on-device models have small context windows). If no summary can be produced, keep the transcript.
+- After a work call ends (incoming by default, 30 s or longer, work hours only) ask by voice what to note; silence skips it.
+  The call audio itself is not available to apps on iOS or Android.
+- Automatic starts need the microphone, which iOS will not start from the background; otherwise send a notification with a
+  Start action.
+
+**Chat.**
+- Only spoken text is a bubble. What the assistant did (steps) is one folded line between bubbles, expandable.
+- Status (listening, thinking, responding) is plain animated text on the assistant's side, never a bubble.
+- Long-press a bubble: Reply (the next message quotes it and sends the quote to the assistant as context) and Copy.
+- Scroll-back loads 20 earlier messages from `/history` when the top is reached (a "Show earlier messages" button in a
+  fresh conversation). A cut-off 3 s before the oldest message on screen avoids duplicates.
+
+## 6. Testing without hardware
+
+`ClaudeVision/tools/test-rig.ts` runs the real server on port 18795 with a temporary home and plays the assistant:
+scripted replies, `(ignore)` for background-style speech, `<think>` blocks for lines starting with "think", real ChatGPT
+when selected (`RIG_HOME=$HOME/.vc-rig`). The iOS app has simulator-only hooks (`Services/TestHooks.swift`, environment
+variables `VC_HOST`, `VC_PORT`, `VC_TOKEN_FILE`, `VC_SEND`, `VC_OPENMIC`, `VC_NOTE_QUICK`, `VC_MEETING`, `VC_CALL`, `VC_SAY`,
+`VC_DIGEST`, `VC_HISTORY`, `VC_FAKE_LEVEL`) so flows can be driven without a microphone. Pure logic is unit-tested by
+compiling the single Swift file with a tiny `main.swift` (see the commit history for the harnesses) and, on the server, with
+small `bun` scripts.
+
+Backgrounding test on a real device: launch with `xcrun devicectl device process launch --console`, open Settings
+(`com.apple.Preferences`) to background the app, watch `/health` for the client count and `server.log`.
+
+## 7. UI spec (iOS look, what to match)
+
+- One continuous thread. Messages scroll edge to edge; the top controls and the bottom message field float over them with a
+  soft system blur (no panels, no borders, barely any tint).
+- Bubbles are solid, like iMessage: sent = accent orange with white text, received = system grey with primary text. Corners
+  18 pt, a small tail corner on the last bubble of a run, 2 pt between bubbles of one run, 10 pt between runs, text 17 pt,
+  padding 12 x 7. Controls (pills, message field, + button) are glass.
+- Follows system light and dark.
+- The bottom edge glows while the mic is live, in the style of iOS 26's Siri glow but on the bottom only: a bright thin rim
+  that follows the screen's rounded bottom corners, a soft bloom, and a pink/orange/purple/blue/cyan sweep that slides
+  sideways along the edge. Rim width, bloom and how far up the sides it reaches follow the microphone level (dimmer while
+  only waiting for the wake word). Draw it above the blur.
+- Text follows the system text size (Dynamic Type): scale every font from its design size, cap the largest accessibility
+  sizes (iOS: up to `accessibility2`) so the controls still fit.
+- A time caption appears above the first message and after 30 quiet minutes.
+- The + menu holds attachments, Start/Stop Meeting Notes, and the assistant and depth choice.
+
+## 8. Known limits to carry over
+
+- Apps cannot hear phone, FaceTime or VoIP calls on iOS (or most Android versions). Notes after a call are dictated.
+- iOS will not start recording from the background. Android needs a foreground service for the same reason.
+- Claude Code stores empty thinking blocks; only tool use and text are observable.
+- There is no public API for speaker recognition on iOS; "distant voice" filtering is loudness only.
+- Apple Notes has no public write API on iPhone; the copy is done by AppleScript on the Mac.
+- The channel is plain HTTP/WebSocket inside a private network or Tailscale; do not expose it to the internet.

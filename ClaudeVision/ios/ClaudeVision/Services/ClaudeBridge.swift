@@ -20,6 +20,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     var onReply: ((String, String?) -> Void)?    // (text, audioURL?)
     var onStatus: ((String) -> Void)?
     var onThinking: ((String) -> Void)?
+    var onStep: ((String, String, String?) -> Void)?   // kind, title, detail
     var onDisconnect: (() -> Void)?
 
     private var webSocket: URLSessionWebSocketTask?
@@ -302,6 +303,9 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                 let thinkText = json["text"] as? String ?? ""
                 self.onThinking?(thinkText)
 
+            case "step":
+                self.onStep?(json["kind"] as? String ?? "tool", json["title"] as? String ?? "Working", json["detail"] as? String)
+
             default:
                 break
             }
@@ -423,6 +427,23 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
             let why = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
             throw ClaudeBridgeError.serverError(statusCode: status, message: why ?? "Could not save the note")
         }
+    }
+
+    struct HistoryTurn: Decodable { let ts: Double; let role: String; let brain: String; let text: String }
+    struct HistoryPage: Decodable { let turns: [HistoryTurn]; let more: Bool }
+
+    /// Older messages from the shared conversation journal on the Mac, oldest first. nil when it can't be read.
+    func history(before: Date, limit: Int = 20) async -> HistoryPage? {
+        var comps = URLComponents(url: config.baseURL.appendingPathComponent("history"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "before", value: String(Int(before.timeIntervalSince1970 * 1000))),
+                             URLQueryItem(name: "limit", value: String(limit))]
+        guard let url = comps?.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(HistoryPage.self, from: data)
     }
 
     /// The folder notes are saved to on the Mac, or nil if it can't be read.

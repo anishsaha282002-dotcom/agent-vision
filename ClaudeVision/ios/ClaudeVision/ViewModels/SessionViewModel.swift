@@ -55,6 +55,15 @@ class SessionViewModel: ObservableObject {
     private var lookRequested = false
     @Published var rayBanFrame: UIImage?
     @Published var glassesBattery: Int?
+    /// Scroll-back through earlier conversations (text only, from the Mac's journal).
+    @Published var hasMoreHistory = true
+    /// What the assistant is doing right now (its latest step), shown in the thread's status line.
+    @Published var currentStepTitle: String?
+    /// A message chosen with Reply: the next thing you send quotes it.
+    @Published var replyTarget: TranscriptMessage?
+    private var pendingSteps: [ActivityStep] = []
+    private var stepsStartedAt: Date?
+    @Published var isLoadingHistory = false
     @Published var glassesCharging = false
 
     // Mode system
@@ -310,9 +319,19 @@ class SessionViewModel: ObservableObject {
 
     private func setupBridgeCallbacks() {
         // When Claude replies via the channel
-        bridge.onReply = { [weak self] text, audioUrl in
+        bridge.onStep = { [weak self] kind, title, detail in
+            Task { @MainActor [weak self] in
+                guard let self, self.isProcessing else { return }
+                if self.stepsStartedAt == nil { self.stepsStartedAt = Date() }
+                self.pendingSteps.append(ActivityStep(kind: ActivityStep.Kind(rawValue: kind) ?? .tool, title: title, detail: detail))
+                self.currentStepTitle = title
+            }
+        }
+
+        bridge.onReply = { [weak self] rawText, audioUrl in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let (text, thoughts) = { () -> (String, [ActivityStep]) in let r = ThoughtSplitter.split(rawText); return (r.spoken, r.steps) }()
 
                 if let t = self.sentAt {
                     print("[Latency] reply received \(String(format: "%.1f", Date().timeIntervalSince(t))) s after the request was sent (Claude + network)")
@@ -321,6 +340,7 @@ class SessionViewModel: ObservableObject {
                 BackgroundKeeper.shared.endTask("request")
                 self.ackGeneration += 1
                 if Self.isIgnoreReply(text) {
+                    self.pendingSteps = []; self.currentStepTitle = nil; self.stepsStartedAt = nil
                     // She judged it wasn't for her: forget it, say nothing, go back to listening.
                     if let id = self.openMicMessageID, let i = self.transcript.lastIndex(where: { $0.id == id }) { self.transcript.remove(at: i) }
                     self.openMicMessageID = nil
@@ -333,6 +353,14 @@ class SessionViewModel: ObservableObject {
                     return
                 }
                 if self.openMicMessageID != nil { ListeningStore.shared.answered(); self.openMicMessageID = nil }
+                // What it did on the way is folded into a row between the bubbles; only the spoken text is a bubble.
+                let steps = self.pendingSteps + thoughts
+                if !steps.isEmpty {
+                    let took = self.stepsStartedAt.map { Date().timeIntervalSince($0) }
+                    self.transcript.append(TranscriptMessage(role: .activity, text: "", steps: steps, duration: took))
+                }
+                self.pendingSteps = []; self.currentStepTitle = nil; self.stepsStartedAt = nil
+                guard !text.isEmpty else { self.isProcessing = false; self.state = .idle; return }
                 var message = TranscriptMessage(role: .assistant, text: text)
                 message.speaker = self.speakerName
                 self.transcript.append(message)
@@ -897,6 +925,7 @@ class SessionViewModel: ObservableObject {
             return
         }
         isProcessing = true
+        pendingSteps = []; currentStepTitle = nil; stepsStartedAt = nil
         sentAt = Date()
         print("[Latency] sending: \"\(text.prefix(60))\" (pause threshold \(config.speechPauseThreshold) s)")
         speechManager.playSentEarcon()
@@ -914,7 +943,10 @@ class SessionViewModel: ObservableObject {
             self.startListening()
         }
 
-        let userMessage = TranscriptMessage(role: .user, text: text, attachments: attachments.map(\.forTranscript))
+        // A message chosen with Reply is quoted above this one, and its text goes to the assistant as context.
+        let quote = replyTarget.map { MessageQuote(id: $0.id, speaker: $0.role == .user ? "You" : ($0.speaker ?? speakerName), text: String($0.text.prefix(300))) }
+        replyTarget = nil
+        let userMessage = TranscriptMessage(role: .user, text: text, attachments: attachments.map(\.forTranscript), quote: quote)
         transcript.append(userMessage)
         openMicMessageID = (openMic && attachments.isEmpty) ? userMessage.id : nil
         currentTranscription = ""
@@ -956,6 +988,9 @@ class SessionViewModel: ObservableObject {
 
         // Vision modes were removed; the session's own instructions cover behavior.
         var fullText = text
+        if let quote {
+            fullText += "\n[The user is replying to \(quote.speaker)'s earlier message: \"\(quote.text)\"]"
+        }
         if openMic && attachments.isEmpty {
             fullText += "\n[Open microphone: this may be background speech, or the user talking to someone else. If it clearly isn't meant for you, reply with exactly (ignore) and nothing else. If you are unsure, answer normally.]"
         }
@@ -1040,6 +1075,32 @@ class SessionViewModel: ObservableObject {
             }
             isProcessing = false
         }
+    }
+
+    // MARK: - Earlier messages
+
+    /// Loads the 20 messages before the oldest one shown. Called when you scroll to the top.
+    func setReply(_ message: TranscriptMessage?) { replyTarget = message }
+
+    func loadEarlierMessages() async {
+        guard !isLoadingHistory, hasMoreHistory else { return }
+        isLoadingHistory = true
+        defer { isLoadingHistory = false }
+        // A little before the oldest message here, so the live conversation isn't loaded twice.
+        let boundary = (transcript.first?.timestamp ?? Date()).addingTimeInterval(transcript.isEmpty ? 0 : -3)
+        guard let page = await bridge.history(before: boundary, limit: 20) else { return }
+        let providers: Set<String> = ["claude", "codex", "gemini"]
+        let older = page.turns.map { turn -> TranscriptMessage in
+            let user = turn.role == "user"
+            var message = TranscriptMessage(role: user ? .user : .assistant, text: turn.text,
+                                            timestamp: Date(timeIntervalSince1970: turn.ts / 1000))
+            if !user { message.speaker = providers.contains(turn.brain) ? speakerName : turn.brain.capitalized }
+            return message
+        }
+        hasMoreHistory = page.more
+        print("[History] Loaded \(older.count) earlier messages (more: \(page.more))")
+        guard !older.isEmpty else { return }
+        transcript.insert(contentsOf: older, at: 0)
     }
 
     // MARK: - Notes
@@ -1216,11 +1277,11 @@ class SessionViewModel: ObservableObject {
         speechManager.stopListening()
         speechManager.playEarcon(up: false)
         state = .thinking
-        let outcome = await MeetingNotes.shared.finish(settings: config.notes, bridge: bridge, minWords: wasCall ? 3 : 15)
+        let outcome = await MeetingNotes.shared.finish(settings: config.notes, bridge: bridge, minWords: wasCall ? 3 : 15, agent: currentBrainName)
         if let outcome {
             var extra = ""
             if config.notes.remindersFromMeetings, !outcome.actionItems.isEmpty {
-                let n = await AppleSync.shared.addActionItems(outcome.actionItems, from: outcome.title)
+                let n = await AppleSync.shared.addActionItems(outcome.actionItems, from: outcome.title, agent: currentBrainName)
                 if n > 0 { extra = " \(n) action item\(n == 1 ? "" : "s") added to Reminders." }
             }
             let where_ = (outcome.savedOnMac ? "Saved to your notes." : "Will be saved when your Mac is reachable.") + extra
@@ -1252,7 +1313,7 @@ class SessionViewModel: ObservableObject {
     private func recoverLeftoverMeeting() async {
         guard let saved = MeetingNotes.shared.leftover() else { return }
         print("[Notes] Finishing a meeting that was still open (\(saved.segments.count) parts)")
-        _ = await MeetingNotes.shared.finish(settings: config.notes, bridge: bridge, recovered: saved)
+        _ = await MeetingNotes.shared.finish(settings: config.notes, bridge: bridge, recovered: saved, agent: currentBrainName)
     }
 
     private func observeSpeechCompletion() {
@@ -1285,6 +1346,10 @@ extension SessionViewModel {
             await handleNoteCommand(command, heard: said)
         }
         if ProcessInfo.processInfo.environment["VC_DIGEST"] == "1" { await postDailyDigest(force: true) }
+        if let pages = Int(ProcessInfo.processInfo.environment["VC_HISTORY"] ?? "") {
+            for _ in 0..<pages { await loadEarlierMessages(); try? await Task.sleep(for: .seconds(1)) }
+            print("[Test] history loaded: \(transcript.count) messages, more: \(hasMoreHistory)")
+        }
         if let meeting {
             startMeetingNotes(title: nil, source: "test")
             for part in meeting { MeetingNotes.shared.add(part) }

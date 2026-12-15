@@ -48,16 +48,49 @@ struct GlassGroup<Content: View>: View {
 
 /// Soft colour behind the glass when there is no camera picture, so the glass has something to refract.
 struct AmbientBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        let dark = scheme == .dark
         ZStack {
-            Color.black
-            RadialGradient(colors: [Color.anthropicOrange.opacity(0.35), .clear],
+            Color(.systemBackground)
+            RadialGradient(colors: [Color.anthropicOrange.opacity(dark ? 0.35 : 0.22), .clear],
                            center: .topLeading, startRadius: 10, endRadius: 380)
-            RadialGradient(colors: [Color.indigo.opacity(0.32), .clear],
+            RadialGradient(colors: [Color.indigo.opacity(dark ? 0.32 : 0.16), .clear],
                            center: .bottomTrailing, startRadius: 10, endRadius: 420)
-            RadialGradient(colors: [Color.teal.opacity(0.18), .clear],
+            RadialGradient(colors: [Color.teal.opacity(dark ? 0.18 : 0.12), .clear],
                            center: UnitPoint(x: 0.9, y: 0.25), startRadius: 10, endRadius: 260)
         }
         .ignoresSafeArea()
+    }
+}
+
+extension Color {
+    /// Text and icons on the glass and the backdrop: white in dark mode, black in light mode.
+    static let ink = Color(UIColor { $0.userInterfaceStyle == .dark ? .white : .black })
+}
+
+/// A font that follows the user's text size (Settings → Display & Brightness → Text Size, and Accessibility sizes),
+/// starting from a design size in points. Used in place of fixed `.font(.system(size:))`.
+struct ScaledFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    private let weight: Font.Weight
+    private let design: Font.Design
+    private let digits: Bool
+
+    init(_ size: CGFloat, weight: Font.Weight, design: Font.Design, digits: Bool) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self.weight = weight; self.design = design; self.digits = digits
+    }
+
+    func body(content: Content) -> some View {
+        let font = Font.system(size: size, weight: weight, design: design)
+        return content.font(digits ? font.monospacedDigit() : font)
+    }
+}
+
+extension View {
+    func scaledFont(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default, digits: Bool = false) -> some View {
+        modifier(ScaledFont(size, weight: weight, design: design, digits: digits))
     }
 }

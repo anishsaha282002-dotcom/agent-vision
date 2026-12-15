@@ -35,10 +35,18 @@ Log lines to look for (Documents/visionclaude.log): `[Beta] active: ...`, `[Beta
 - iOS rule to know: recording can *continue* in the background but cannot be *started* from it; keep the app alive
   rather than relying on relaunch.
 
-## Liquid Glass
-`Views/Glass.swift`: iOS 26 `glassEffect` / `GlassEffectContainer` (frosted-material fallback below 26). Tinted bubbles
-(you = orange, Ava = indigo), pills, header, input bar, mic button (interactive), banners; soft colour backdrop
-when there is no camera picture so the glass has something to refract.
+## Liquid Glass and the screen (updated 2026-12-15)
+`Views/Glass.swift`: iOS 26 `glassEffect` / `GlassEffectContainer` for the controls (pills, message field, + button, mic
+button, banners); a frosted-material fallback below iOS 26. Chat bubbles are solid like iMessage. The thread runs edge to
+edge under the controls with `safeAreaBar` + `scrollEdgeEffectStyle(.soft)` on iOS 26 (a tint-free material mask below).
+The system's Clear/Tinted Liquid Glass setting (iOS 26.1) applies to the system glass. The app follows system light and dark.
+`Views/ListeningGlow.swift`: colour glow along the bottom edge, height follows the mic level.
+
+## Added later (not behind the Beta switch)
+Provider choice (Claude, ChatGPT, Gemini) and depth, one named thread each; attachments; background-connection fixes;
+Background Voices (distant-voice filter, stay-silent hint, learning); quick notes, meeting notes, calendar prompts,
+post-call notes, Reminders and Calendar by voice, Daily vault note, Apple Notes copy; scroll-back, long-press Reply,
+activity rows. See the README and [PORTING.md](PORTING.md).
 
 ## Researched, not built
 - Parakeet streaming ASR + Kokoro TTS on-device via FluidAudio (SPM; Kokoro's espeak dependency is GPL; models download at runtime; needs a device).
@@ -46,13 +54,18 @@ when there is no camera picture so the glass has something to refract.
 - Full-duplex speech-to-speech models (Moshi-style) — no iOS path yet.
 - Location background mode as an extra keep-alive / relaunch trick (needs Always location permission).
 - Claude Code `/effort` or fast mode on the Mac session (fast mode is Opus-only and billed as usage credits).
+- Apple `SpeechDetector` (voice activity inside SpeechAnalyzer) in place of the loudness check, and `SoundAnalysis` (speech vs
+  music vs crowd) as a "busy room" signal. Foundation Models as an on-device "is this for me?" check so background speech never
+  leaves the phone (today that check goes to the assistant).
 
 ## Measured (macOS 27.2 harness, busy Mac)
 - SpeechAnalyzer: transcribed a synthesized sentence with live partial results and punctuation; first start 0.1-4 s.
 - On-device model, warm: about 1-1.8 s per answer; cold/loaded: often over the 3 s limit and then correctly hands off to Claude.
+- On-device meeting summary (same model, structured output): a short meeting in a few seconds; about 8,000 characters in about 21 s via chunking.
 - Not built: local TTS (Kokoro / Qwen3-TTS via MLX). Needs a package dependency and a real device; kept out so the base build can't break.
 
 ## Testing without a live session
 `bun ClaudeVision/tools/test-rig.ts` runs the real channel server on 127.0.0.1:18795 with a temporary HOME and
 plays Claude's part. A simulator build of the app reads `VC_HOST`, `VC_PORT`, `VC_TOKEN_FILE`, `VC_BETA` and
-`VC_SEND` (see the header of the rig). These hooks are compiled only into DEBUG simulator builds.
+`VC_SEND` (see the header of the rig, and [PORTING.md](PORTING.md) for the full list). These hooks are compiled only into
+DEBUG simulator builds.

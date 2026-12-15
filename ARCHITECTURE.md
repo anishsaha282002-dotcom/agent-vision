@@ -11,7 +11,7 @@ Meta glasses ──BT Classic or Wi-Fi──▶ iPhone app ──WebSocket (LAN)
 ```
 
 1. **Glasses → iPhone.** Meta's Wearables Device Access Toolkit (`MWDATCore`, `MWDATCamera`, `MWDATInputs`, v1.1) streams camera frames on demand and reports button presses. Audio uses the glasses as a normal Bluetooth headset (HFP).
-2. **iPhone → Mac.** When you pause speaking (`speechPauseThreshold`, default 1.5 s), the app sends the transcript (plus one fresh JPEG frame if the request needs to see; `POST /upload`, multipart) to the channel server. Plain home commands go to Home Assistant instead (see below).
+2. **iPhone → Mac.** When you pause speaking (`speechPauseThreshold`, default 2.0 s, and the mic must also have heard about 0.9 s of real silence), the app sends the transcript (plus one fresh JPEG frame if the request needs to see; `POST /upload`, multipart) to the channel server. Plain home commands go to Home Assistant instead (see below).
 3. **Mac → Claude.** `channel/server.ts` is an MCP server started by Claude Code (`start.sh` → `claude --dangerously-load-development-channels "server:visionclaude"`). It saves the image to `~/.claude/channels/visionclaude/inbox/` and pushes a channel notification into the running session.
 4. **Claude → glasses.** Claude calls the `reply` tool. The server broadcasts it over the WebSocket and the phone speaks it: with a Home Assistant TTS engine if one is chosen (`/api/tts_get_url`, WAV, streamed into `AVAudioEngine` by `WAVStreamPlayer` so it starts before the file is complete), otherwise Apple TTS.
 
@@ -43,7 +43,7 @@ Meta's SDK uses Wi-Fi for camera streaming only when the app has the Hotspot Con
 
 ## Home / away host selection (`Services/ClaudeBridge.swift`)
 
-`ClaudeConfig` holds `gatewayHost` (home) and an optional `awayHost` (e.g. the Mac's Tailscale MagicDNS name). ATS blocks plain HTTP to `100.x` CGNAT addresses (only private LAN ranges fall under `NSAllowsLocalNetworking`), so Info.plist has an `NSExceptionDomains` entry allowing insecure loads to `*.ts.net` only; WireGuard encrypts that hop. Before every connect and reconnect, `selectHost()` probes `/health` on both at the same time with a 2.5 s timeout and uses home if it answers, otherwise away. An `NWPathMonitor` reconnects when the phone's path changes between Wi-Fi and cellular, and a failed ping triggers a reconnect, so a socket left pointing at the home LAN IP doesn't hang after you leave. Uploads, audio URLs and `/chat` all go through the currently selected host. Settings saved by older builds still load because `ClaudeConfig` decodes each key with `decodeIfPresent`.
+`ClaudeConfig` holds `gatewayHost` (home) and an optional `awayHost` (e.g. the Mac's Tailscale MagicDNS name). ATS blocks plain HTTP to `100.x` CGNAT addresses (only private LAN ranges fall under `NSAllowsLocalNetworking`), so Info.plist has an `NSExceptionDomains` entry allowing insecure loads to `*.ts.net` only; WireGuard encrypts that hop. Before every connect and reconnect, `selectHost()` probes `/health` on both at the same time (home 1.5 s, away 8 s because a sleeping VPN tunnel is slow to wake), uses home if it answers, otherwise away, and if neither answers keeps the route that last worked. An `NWPathMonitor` reconnects when the phone's path changes between Wi-Fi and cellular, and a ping every 25 s with a 10 s deadline (and one when the app returns to the front) drops a socket the OS hasn't noticed is dead, and sending waits up to 10 s for a connection, so a socket left pointing at the home LAN IP doesn't hang after you leave or after the phone sleeps. Uploads, audio URLs and `/chat` all go through the currently selected host. Settings saved by older builds still load because `ClaudeConfig` decodes each key with `decodeIfPresent`.
 
 ## Configuration
 
@@ -63,7 +63,36 @@ Meta's SDK uses Wi-Fi for camera streaming only when the app has the Hotspot Con
 | `/upload`, `/message` | token | phone → Claude |
 | `/files/<name>` | token | TTS audio for the phone |
 | `/activity`, `/config/tts` | token | dashboard features |
+| `/brain` | token | choose Claude, ChatGPT or Gemini and the depth |
+| `/history` | token | earlier messages for scroll-back |
+| `/ask` | token | quiet request/answer for Siri Shortcuts |
+| `/note`, `/meeting`, `/daily`, `/notes`, `/notes/config` | token | notes, meeting notes, the daily vault note, the notes folder |
+| `/log` | token | requests the phone answered itself |
 | `/send-sms` | token + loopback + `VISIONCLAUDE_ENABLE_IMESSAGE=1` | dashboard iMessage sender, off by default |
+
+## Assistants and shared memory (`channel/brains/`)
+
+`brains/index.ts` routes each request to Claude (the running Claude Code session), ChatGPT (`codex app-server` over stdio with its own `CODEX_HOME` and a read-only sandbox profile) or Gemini (REST with two read-only note tools). One conversation journal (`history.jsonl`, last 2,000 turns) lets whichever assistant you switch to catch up on what the others answered. Claude and ChatGPT each keep **one** thread across restarts ("AGENT Vision - Claude Session" resumed by id, "AGENT Vision - Codex Session" resumed by thread id). Memory files to load are listed in `brains.json`.
+
+## What the assistant did (`channel/activity.ts`)
+
+While a request is in flight the server tails Claude's session file for tool calls and notes the model wrote to itself, takes ChatGPT's reasoning summaries and lookups, and Gemini's note lookups, and sends each as a `step` message. The app folds them into one line between the chat bubbles. `<think>` text is moved out of the spoken reply.
+
+## Listening profile and background voices (`Services/ListeningProfile.swift`, `PauseHeuristics.swift`)
+
+Distant-voice filter (speech quieter than your usual level is not sent, learned per microphone from speech that is certainly yours), a "you may stay silent" hint to the assistant for speech without the wake word, and a learned follow-up window. Settings can turn the learning off and set the values by hand.
+
+## Notes (`Services/NoteCommands.swift`, `MeetingNotes.swift`, `MeetingScheduler.swift`, `CallWatcher.swift`, `AppleSync.swift`; server `notes.ts`, `applenotes.ts`)
+
+Quick notes, live meeting notes (on-device transcription, text only, summary by the on-device model), calendar prompts and opt-in auto-start, a spoken note after a work call, voice reminders and calendar events through EventKit, action items to a "Vision Agent - <assistant>" Reminders list, a Daily note in the vault, and an optional copy into an iCloud Notes folder named "Vision Agent - <assistant>". The server writes plain Markdown (`Inbox/`, `Meetings/`, `Daily/`) into a folder you choose; it works as an Obsidian vault and needs no Obsidian.
+
+## Screen layout (`Views/ContentView.swift`, `TranscriptView.swift`, `ListeningGlow.swift`)
+
+One continuous thread: messages fill the screen and scroll under floating controls (system scroll-edge blur on iOS 26, a tint-free material below). Bubbles are solid like iMessage; controls are Liquid Glass. Status is animated text on the assistant's side; the bottom edge glows with the microphone level while listening. Light and dark follow the system. Long-press a message to reply to it.
+
+## Porting
+
+See [docs/PORTING.md](docs/PORTING.md) for the protocol, behaviours and the iOS to Android mapping.
 
 ## Gateway Mode (`server/`)
 

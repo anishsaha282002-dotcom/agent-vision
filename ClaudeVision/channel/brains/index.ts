@@ -3,9 +3,10 @@
 // from the two that don't use Claude's reply tool.
 import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { Journal, accessFrom, memoryBlock, recap, takeMemories } from './context'
+import { Journal, accessFrom, memoryBlock, recap, takeMemories, type Turn } from './context'
 import { Codex, type CodexModel } from './codex'
 import { prepareAttachments, type Attachment } from './attachments'
+import type { Step } from './activity'
 import { Gemini } from './gemini'
 
 export type BrainId = 'claude' | 'codex' | 'gemini'
@@ -43,6 +44,7 @@ export class Brains {
     sessionDir: string
     geminiKey: () => string
     reply: (text: string, brain: BrainId, id: string) => void
+    step: (id: string, step: Step) => void
     log: (s: string) => void
   }) {
     this.journal = new Journal(join(opts.stateDir, 'history.jsonl'))
@@ -95,6 +97,12 @@ export class Brains {
     ].join('\n')
   }
 
+  /** Older turns for the app's scroll-back: the `limit` most recent turns before `before` (ms), oldest first. */
+  history(before: number, limit: number): { turns: Turn[]; more: boolean } {
+    const older = this.journal.all().filter(t => t.ts < before)
+    return { turns: older.slice(-limit), more: older.length > limit }
+  }
+
   /** Anything said without this server asking a provider, e.g. a Home Assistant command. */
   note(heard: string, said: string, via: string): void {
     const now = Date.now()
@@ -145,8 +153,8 @@ export class Brains {
     const started = Date.now()
     try {
       const answer = brain === 'codex'
-        ? await this.codex.ask({ text, images: att.images, instructions, access, choice: { ...CODEX_MODELS[this.tier], ...settings.codex?.[this.tier] } })
-        : await this.gemini.ask({ text, inline: att.inline, instructions, access, model: settings.gemini?.[this.tier] ?? GEMINI_MODELS[this.tier] })
+        ? await this.codex.ask({ text, onStep: s => this.opts.step(q.id, s), images: att.images, instructions, access, choice: { ...CODEX_MODELS[this.tier], ...settings.codex?.[this.tier] } })
+        : await this.gemini.ask({ text, onStep: s => this.opts.step(q.id, s), inline: att.inline, instructions, access, model: settings.gemini?.[this.tier] ?? GEMINI_MODELS[this.tier] })
       this.opts.log(`${brain} (${this.tier}) answered in ${Date.now() - started} ms`)
       this.opts.reply(takeMemories(access, answer) || 'Done.', brain, q.id)
     } catch (e) {
