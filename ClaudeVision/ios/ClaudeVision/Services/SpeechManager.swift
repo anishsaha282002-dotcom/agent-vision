@@ -343,6 +343,7 @@ class SpeechManager: NSObject, ObservableObject {
             self?.recognitionRequest?.append(buffer)
             if #available(iOS 26.0, *) { (self?.analyzerSession as? AnalyzerRecognizer)?.feed(buffer) }
             self?.bargeCheck(buffer)
+            self?.voiceCheck(buffer)
         }
         audioEngine.prepare()
         do {
@@ -469,15 +470,43 @@ class SpeechManager: NSObject, ObservableObject {
         recognitionTask = nil
     }
 
+    /// At least this much real silence before a request is sent, whatever the transcript says.
+    private static let minQuietBeforeSend: TimeInterval = 0.9
+    /// A loud room must not keep the request open for ever.
+    private static let maxExtension: TimeInterval = 5
+    private var firstDueAt: TimeInterval?
+
     private func resetSilenceTimer() {
         silenceTimer?.invalidate()
+        firstDueAt = nil
         // BETA quick send / smart pause: adapt the wait to how finished the sentence sounds.
         let wait = (betaQuickSend || betaSmartPause)
             ? PauseHeuristics.wait(for: transcribedText, base: pauseThreshold, quickSend: betaQuickSend, smartPause: betaSmartPause)
             : pauseThreshold
+        armSilenceTimer(after: wait)
+    }
+
+    private func armSilenceTimer(after wait: TimeInterval) {
+        silenceTimer?.invalidate()
         silenceTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.handleSpeechPause() }
+            Task { @MainActor in self?.silenceTimerFired() }
         }
+    }
+
+    /// The transcript has been still for the wait. Only send if the room is quiet too: the recognizer
+    /// can lag behind or restart while you are still talking.
+    private func silenceTimerFired() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let quiet = quietSeconds()
+        let due = firstDueAt ?? now
+        firstDueAt = due
+        if quiet < Self.minQuietBeforeSend, now - due < Self.maxExtension {
+            print("[Speech] Still hearing you (\(String(format: "%.1f", quiet)) s of quiet); waiting")
+            armSilenceTimer(after: Self.minQuietBeforeSend - quiet + 0.05)
+            return
+        }
+        firstDueAt = nil
+        handleSpeechPause()
     }
 
     private func handleSpeechPause() {
@@ -558,6 +587,21 @@ class SpeechManager: NSObject, ObservableObject {
         c.frameLength = b.frameLength
         for ch in 0..<Int(b.format.channelCount) { memcpy(dst[ch], src[ch], Int(b.frameLength) * MemoryLayout<Float>.size) }
         return c
+    }
+
+    // Voice activity from loudness, guarded by a lock (the audio thread writes, the main thread reads).
+    private nonisolated let voiceLock = NSLock()
+    private nonisolated(unsafe) var voice = VoiceActivity()
+
+    private nonisolated func voiceCheck(_ buffer: AVAudioPCMBuffer) {
+        let level = Self.rms(buffer)
+        let now = ProcessInfo.processInfo.systemUptime
+        voiceLock.lock(); voice.feed(rms: level, now: now); voiceLock.unlock()
+    }
+
+    private func quietSeconds() -> TimeInterval {
+        voiceLock.lock(); defer { voiceLock.unlock() }
+        return voice.quietFor(now: ProcessInfo.processInfo.systemUptime)
     }
 
     /// Runs on the audio thread for every mic buffer; cheap unless Ava is speaking with barge-in on.

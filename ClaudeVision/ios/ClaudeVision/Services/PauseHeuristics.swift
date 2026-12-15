@@ -7,6 +7,10 @@ enum PauseHeuristics {
         "and", "or", "but", "so", "because", "then", "if", "when", "while", "that", "which", "who",
         "the", "a", "an", "to", "of", "for", "with", "about", "in", "on", "at", "from", "by", "my", "your",
         "is", "are", "was", "were", "um", "uh", "like", "also", "plus", "maybe", "should", "could", "would", "can",
+        // Question openers and helpers: "can you tell me what", "how do I", "I want to know whether"...
+        "what", "how", "where", "why", "whether", "do", "does", "did", "have", "has", "will", "going", "not", "than", "as",
+        "into", "over", "under", "between", "this", "these", "those", "their", "our", "its", "his", "her", "i", "i'm", "i'd",
+        "tell", "show", "give", "get", "make", "find", "check", "know", "think", "want", "need", "let's", "hey",
     ]
 
     /// true when the last words suggest you are mid-thought.
@@ -28,10 +32,32 @@ enum PauseHeuristics {
 
     /// Seconds to wait before sending `text`.
     static func wait(for text: String, base: TimeInterval, quickSend: Bool, smartPause: Bool) -> TimeInterval {
-        if smartPause && looksUnfinished(text) { return min(base + 1.0, 3.5) }
+        if smartPause && looksUnfinished(text) { return min(base + 1.5, 4.5) }
         if quickSend && looksFinished(text) { return min(base, BetaFeatures.quickSendPause) }
         return base
     }
+}
+
+/// Tracks whether the microphone is hearing a voice right now, from loudness alone. Speech recognition
+/// results arrive late and in bursts, so a pause timer driven only by them can fire while you are
+/// still talking; this lets the pause wait for real silence too.
+struct VoiceActivity {
+    private(set) var noiseFloor: Float = 0.006
+    private(set) var lastVoice: TimeInterval = 0
+
+    /// Loudness that counts as a voice: well above the room's quiet level, never below a small minimum.
+    var gate: Float { max(0.012, noiseFloor * 2.5) }
+
+    mutating func feed(rms: Float, now: TimeInterval) {
+        if rms >= gate {
+            lastVoice = now
+        } else {
+            // Quiet audio teaches the room's level (a fan or traffic raises the gate, so it isn't heard as speech).
+            noiseFloor = min(0.03, max(0.002, noiseFloor * 0.98 + rms * 0.02))
+        }
+    }
+
+    func quietFor(now: TimeInterval) -> TimeInterval { now - lastVoice }
 }
 
 /// BETA (interrupt by talking): decides when the microphone is hearing the user over Ava's own voice.

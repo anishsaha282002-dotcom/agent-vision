@@ -602,7 +602,7 @@ struct SettingsView: View {
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Slider(value: $config.speechPauseThreshold, in: 0.5...3.0, step: 0.5)
+                Slider(value: $config.speechPauseThreshold, in: 0.5...4.0, step: 0.5)
                     .tint(accentColor)
             }
 
