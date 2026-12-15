@@ -23,6 +23,11 @@ struct SettingsView: View {
     @State private var notesFolderDraft = ""
     @State private var notesFolderMessage: String?
     @State private var calendarDenied = false
+    @State private var memory: [String: Any] = [:]
+    @State private var memoryGrant = true
+    @State private var memoryMessage: String?
+    @State private var confirmMemory = false
+    @State private var memoryBusy = false
     @State private var testResult: String?
     @State private var isTesting = false
     @State private var showRayBanInstructions = false
@@ -52,6 +57,9 @@ struct SettingsView: View {
 
                 // -- Quick notes and meeting notes --
                 notesSection
+
+                // -- A starter memory bank for the assistants --
+                memorySection
 
                 // -- ElevenLabs key and voice, only when it is the selected TTS provider --
                 if config.ttsProvider == "elevenlabs" {
@@ -990,6 +998,95 @@ struct SettingsView: View {
 
     private func loadNotesFolder() async {
         notesFolder = await bridge.notesFolder() ?? ""
+    }
+
+    // MARK: - Memory bank
+
+    private var memoryReady: Bool { memory["initialized"] as? Bool == true }
+
+    private var memorySection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    settingIcon("brain.head.profile", color: .pink)
+                    Text(memoryReady ? "Memory bank is ready" : "No memory bank yet")
+                }
+                if memoryReady {
+                    Text("\(memory["files"] as? Int ?? 0) notes in \(memory["dir"] as? String ?? "")")
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                } else {
+                    Text("A folder of plain Markdown notes your assistants can read, with a place for people, projects and facts. Works with Obsidian but doesn't need it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle(isOn: $memoryGrant) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let the assistants use it")
+                    Text("Claude may read the folder and add lines to Shared Memory; ChatGPT and Gemini load the index. Changes your Claude session's read rules on the Mac. Off: only the notes are created.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            Button {
+                confirmMemory = true
+            } label: {
+                HStack {
+                    Image(systemName: memoryReady ? "arrow.triangle.2.circlepath" : "square.and.arrow.down")
+                    Text(memoryReady ? "Add missing starter notes" : "Create memory bank")
+                    if memoryBusy { Spacer(); ProgressView() }
+                }
+            }
+            .disabled(memoryBusy)
+            .confirmationDialog("Create the memory bank in your notes folder?", isPresented: $confirmMemory, titleVisibility: .visible) {
+                Button("Create") { Task { await createMemoryBank() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The Mac copies starter notes into \(notesFolder.isEmpty ? "the notes folder" : notesFolder). Existing files are never overwritten." + (memoryGrant ? " The assistants are allowed to read it." : ""))
+            }
+            if let m = memoryMessage { Text(m).font(.caption).foregroundStyle(.secondary) }
+
+            Toggle(isOn: Binding(get: { memory["schedule"] as? Bool == true }, set: { on in Task { await setMemorySchedule(on) } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Nightly cleanup")
+                    Text("At 3:30 each night the Mac moves old days and quick notes into Archive, moves repeated lines out of Shared Memory, and refreshes the Recent links in MEMORY.md. Nothing is ever deleted. Needs a Mac (launchd).")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let last = memory["lastRun"] as? String, !last.isEmpty {
+                        Text("Last run \(last.prefix(16).replacingOccurrences(of: "T", with: " "))").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .disabled(!memoryReady)
+        } header: {
+            Label("Memory Bank", systemImage: "brain.head.profile")
+                .textCase(nil)
+                .font(.subheadline.weight(.semibold))
+        }
+        .task { await loadMemory() }
+    }
+
+    private func loadMemory() async {
+        let (code, body) = await bridge.call("GET", "memory/status")
+        if code == 200 { memory = body }
+    }
+
+    private func createMemoryBank() async {
+        memoryBusy = true
+        defer { memoryBusy = false }
+        let (code, body) = await bridge.call("POST", "memory/init", body: ["grantAssistants": memoryGrant])
+        if code == 200 {
+            let n = (body["created"] as? [Any])?.count ?? 0
+            memoryMessage = n == 0 ? "Everything was already there." : "Created \(n) starter file\(n == 1 ? "" : "s")."
+        } else {
+            memoryMessage = body["error"] as? String ?? "Could not create it."
+        }
+        await loadMemory()
+    }
+
+    private func setMemorySchedule(_ on: Bool) async {
+        let (code, body) = await bridge.call("POST", "memory/schedule", body: ["enabled": on])
+        memoryMessage = code == 200 ? (body["message"] as? String) : (body["error"] as? String ?? "Could not change the schedule.")
+        await loadMemory()
     }
 
     // MARK: - Apple voice pickers

@@ -10,3 +10,6 @@ PRODUCT_BUNDLE_IDENTIFIER = com.yourname.visionclaude
 // Paid Apple Developer Program team? Turn on Wi-Fi video:
 // VC_WIFI_STREAMING = YES
 // CODE_SIGN_ENTITLEMENTS = ClaudeVision/ClaudeVision-WiFi.entitlements
+
+// Optional: your assistant's name, so "Hey Siri, ask <name>" works.
+// VC_SIRI_ALIAS = Ava

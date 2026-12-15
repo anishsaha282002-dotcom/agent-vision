@@ -118,6 +118,13 @@ final class NotesSync {
         }
     }
 
+    /// Keeps a note that could not be sent (from Siri or Shortcuts) until the app next connects.
+    func enqueue(path: String, json: [String: Any]) {
+        guard let body = try? JSONSerialization.data(withJSONObject: json) else { return }
+        pending.append(Pending(path: path, body: body))
+        persist()
+    }
+
     func flush(bridge: ClaudeBridge) async {
         guard !pending.isEmpty else { return }
         var left: [Pending] = []

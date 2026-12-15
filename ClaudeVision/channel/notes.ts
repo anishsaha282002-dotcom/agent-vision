@@ -3,7 +3,7 @@
 // the server; the phone sends text only. Everything is scrubbed of obvious secrets before it is written.
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
-import { isAbsolute, join, resolve, sep } from 'path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'path'
 
 const MAX_TEXT = 2000
 const MAX_ITEMS = 30
@@ -83,9 +83,14 @@ export class Notes {
     if (!isAbsolute(dir)) return 'the folder must be a full path'
     const home = realpathSync(homedir())
     const under = (p: string, root: string) => p === root || p.startsWith(root + sep)
+    // Resolve symlinks in the part that exists, so a link can't hide where the folder really is.
     let target = resolve(dir)
-    if (existsSync(target)) target = realpathSync(target)
-    const state = join(resolve(this.stateDir), 'notes')
+    const rest: string[] = []
+    while (!existsSync(target) && dirname(target) !== target) { rest.unshift(basename(target)); target = dirname(target) }
+    target = join(realpathSync(target), ...rest)
+    let st = resolve(this.stateDir)
+    try { st = realpathSync(st) } catch {}
+    const state = join(st, 'notes')
     if (!under(target, home) && !under(target, state)) return 'the folder must be inside your home folder'
     if (target === home) return 'choose a folder inside your home folder, not the home folder itself'
     const rel = target.slice(home.length + 1).split(sep)

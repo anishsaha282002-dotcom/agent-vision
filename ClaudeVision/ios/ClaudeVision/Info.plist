@@ -79,6 +79,13 @@
 		<string>_http._tcp</string>
 		<string>$(VC_WIFI_BONJOUR_SERVICE)</string>
 	</array>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>$(VC_SIRI_ALIAS)</string>
+		</dict>
+	</array>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Agent Vision reads your calendar on this iPhone to offer meeting notes just before a meeting starts. Calendar details never leave the phone.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>

@@ -140,6 +140,7 @@ class SessionViewModel: ObservableObject {
                         await NotesSync.shared.flush(bridge: self.bridge)
                         await self.recoverLeftoverMeeting()
                         await self.postDailyDigest()
+                        self.runPendingIntentAction()
                     }
                 }
                 self?.applyStayAlive()
@@ -503,6 +504,7 @@ class SessionViewModel: ObservableObject {
     /// The app came to the foreground: make sure the glasses source is trying to connect.
     func appBecameActive() {
         bridge.reconnectIfNeeded()
+        runPendingIntentAction()
         Task { await postDailyDigest() }
         guard activeFrameSource == .rayBan, !rayBanManager.connectionStatus.isConnected else { return }
         print("[App] Foreground: glasses not connected, starting the source")
@@ -1077,6 +1079,18 @@ class SessionViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Siri and Shortcuts
+
+    /// A Siri or Shortcuts action that needed the app open (listen, meeting notes), run once the Mac is connected.
+    func runPendingIntentAction() {
+        guard isConnected, let action = IntentLaunch.take() else { return }
+        print("[Siri] Running \(action)")
+        switch action {
+        case "meeting": startMeetingNotes(title: nil, source: "siri")
+        default: talkPressed("siri")
+        }
+    }
+
     // MARK: - Earlier messages
 
     /// Loads the 20 messages before the oldest one shown. Called when you scroll to the top.
@@ -1345,6 +1359,15 @@ extension SessionViewModel {
         if let said = ProcessInfo.processInfo.environment["VC_SAY"], let command = NoteCommand.parse(said, noteWord: config.notes.noteWord) {
             await handleNoteCommand(command, heard: said)
         }
+        // VC_INTENT_ASK / VC_INTENT_NOTE: what Siri would run, without opening the app (uses the saved settings).
+        let env = ProcessInfo.processInfo.environment
+        if env["VC_INTENT_ASK"] != nil || env["VC_INTENT_NOTE"] != nil { config.save() }
+        if let q = env["VC_INTENT_ASK"] {
+            let reply = (try? await IntentChannel.ask(q, task: "test")) ?? "FAILED"
+            print("[Test] intent ask -> \(reply)")
+        }
+        if let n = env["VC_INTENT_NOTE"] { print("[Test] intent note saved: \(await IntentChannel.note(n))") }
+        if let a = env["VC_INTENT_ACTION"] { IntentLaunch.request(a); runPendingIntentAction(); try? await Task.sleep(for: .seconds(2)); print("[Test] intent action \(a): meeting active \(MeetingNotes.shared.isActive)") }
         if ProcessInfo.processInfo.environment["VC_DIGEST"] == "1" { await postDailyDigest(force: true) }
         if let pages = Int(ProcessInfo.processInfo.environment["VC_HISTORY"] ?? "") {
             for _ in 0..<pages { await loadEarlierMessages(); try? await Task.sleep(for: .seconds(1)) }

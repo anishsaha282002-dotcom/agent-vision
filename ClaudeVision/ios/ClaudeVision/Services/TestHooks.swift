@@ -35,7 +35,7 @@ enum TestHooks {
     static func autoNotes(_ model: SessionViewModel) {
         let quick = env["VC_NOTE_QUICK"]
         let meeting = env["VC_MEETING"].map { $0.split(separator: "|").map(String.init) }
-        guard quick != nil || meeting != nil || env["VC_CALL"] != nil || env["VC_SAY"] != nil || env["VC_DIGEST"] != nil || env["VC_HISTORY"] != nil else { return }
+        guard quick != nil || meeting != nil || env["VC_CALL"] != nil || env["VC_SAY"] != nil || env["VC_DIGEST"] != nil || env["VC_HISTORY"] != nil || env["VC_INTENT_ASK"] != nil || env["VC_INTENT_NOTE"] != nil || env["VC_INTENT_ACTION"] != nil else { return }
         Task { @MainActor in await model.testNotes(quick: quick, meeting: meeting) }
     }
 
