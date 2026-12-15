@@ -5,7 +5,7 @@
 DEVELOPMENT_TEAM = ABCDE12345
 
 // Must be unique to you, e.g. com.yourname.visionclaude
-PRODUCT_BUNDLE_IDENTIFIER = com.yourname.visionclaude
+VC_BUNDLE_ID = com.yourname.visionclaude
 
 // Paid Apple Developer Program team? Turn on Wi-Fi video:
 // VC_WIFI_STREAMING = YES

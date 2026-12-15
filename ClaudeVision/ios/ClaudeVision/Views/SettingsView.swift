@@ -61,6 +61,9 @@ struct SettingsView: View {
                 // -- A starter memory bank for the assistants --
                 memorySection
 
+                // -- Watch, Siri, Spotlight and what the assistant may do on this phone --
+                phoneSection
+
                 // -- ElevenLabs key and voice, only when it is the selected TTS provider --
                 if config.ttsProvider == "elevenlabs" {
                     elevenLabsSection
@@ -998,6 +1001,51 @@ struct SettingsView: View {
 
     private func loadNotesFolder() async {
         notesFolder = await bridge.notesFolder() ?? ""
+    }
+
+    // MARK: - Watch, Siri and phone actions
+
+    private var phoneSection: some View {
+        Section {
+            HStack(spacing: 14) {
+                settingIcon("applewatch", color: .mint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(WatchLink.shared.isPaired ? "Apple Watch app installed" : "Apple Watch app not installed")
+                    Text("Permission requests from Claude show on the watch with Approve and Deny. You can also answer by voice on the glasses, or from the notification.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle(isOn: $config.allowPhoneActions) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let the assistant act on this phone")
+                    Text("When you ask it to, it can send you a notification, add a reminder or calendar event, or save a note. Off by default.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: config.allowPhoneActions) { _, on in
+                if on { Task { _ = await AppleSync.shared.remindersAccess(); _ = await AppleSync.shared.calendarAccess() } }
+            }
+
+            Toggle(isOn: $config.spotlightNotes) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show note titles in Spotlight")
+                    Text("Titles only, nothing from inside your notes. Tapping one asks the assistant about it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: config.spotlightNotes) { _, on in Task { await NoteSpotlight.refresh(enabled: on) } }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Siri, Shortcuts and controls").font(.subheadline.weight(.medium))
+                Text("Add Listen or Meeting notes to Control Center, the Lock Screen or the Action Button. Add \"Stay quiet\" to a Focus. Send photos, links and files from any app with the share sheet's \"Send to \(config.assistantName)\".")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Label("Watch, Siri & phone", systemImage: "applewatch")
+                .textCase(nil)
+                .font(.subheadline.weight(.semibold))
+        }
     }
 
     // MARK: - Memory bank

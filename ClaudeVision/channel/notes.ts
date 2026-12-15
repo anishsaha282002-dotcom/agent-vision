@@ -1,7 +1,7 @@
 // Notes the phone sends: quick one-line notes and finished meeting notes. Plain Markdown files in a
 // folder you choose (works as an Obsidian vault or inbox, and needs no Obsidian). Audio never reaches
 // the server; the phone sends text only. Everything is scrubbed of obvious secrets before it is written.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path'
 
@@ -148,6 +148,42 @@ export class Notes {
       : text.replace(/\n## Captured/, `\n${block}\n\n## Captured`)
     writeFileSync(file, text.slice(0, MAX_FILE), { mode: 0o600 })
     return file
+  }
+
+  /** Finds notes by words in the title or text (case-insensitive, all words must appear). With no query: the newest notes. */
+  search(query: string, limit = 8): { path: string; title: string; snippet: string; modified: number }[] {
+    const root = this.dir
+    const words = query.toLowerCase().split(/\s+/).filter(w => w.length > 1).slice(0, 6)
+    const found: { path: string; title: string; snippet: string; modified: number; score: number }[] = []
+    let seen = 0
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4 || seen > 3000) return
+      let entries: import('fs').Dirent[]
+      try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const e of entries) {
+        if (e.name.startsWith('.') || e.isSymbolicLink()) continue
+        const full = join(dir, e.name)
+        if (e.isDirectory()) { walk(full, depth + 1); continue }
+        if (!e.name.endsWith('.md')) continue
+        seen++
+        try {
+          const st = statSync(full)
+          if (st.size > 200_000) continue
+          const text = readFileSync(full, 'utf8')
+          const hay = (e.name + '\n' + text).toLowerCase()
+          if (!words.every(w => hay.includes(w))) continue
+          const title = e.name.replace(/\.md$/, '')
+          const at = words.length ? hay.indexOf(words[0]) - e.name.length - 1 : 0
+          const body = text.replace(/^---[\s\S]*?---\s*/, '')
+          const from = Math.max(0, (at < 0 ? 0 : at) - 60)
+          const snippet = redact(body.slice(from, from + 240).replace(/\s+/g, ' ').trim())
+          const score = words.reduce((n, w) => n + (title.toLowerCase().includes(w) ? 3 : 1), 0)
+          found.push({ path: full.slice(root.length + 1), title, snippet, modified: st.mtimeMs, score })
+        } catch {}
+      }
+    }
+    walk(root, 0)
+    return found.sort((a, b) => b.score - a.score || b.modified - a.modified).slice(0, Math.min(Math.max(limit, 1), 50)).map(({ score, ...r }) => r)
   }
 
   /** A line in the day's note linking to what was captured, as an Obsidian link from the vault root. */

@@ -14,7 +14,7 @@ enum SessionState: String {
 
 @MainActor
 class SessionViewModel: ObservableObject {
-    @Published var state: SessionState = .disconnected { didSet { if oldValue != state { updateNowPlaying() } } }
+    @Published var state: SessionState = .disconnected { didSet { if oldValue != state { updateNowPlaying(); updateLiveActivity() } } }
     @Published var transcript: [TranscriptMessage] = []
     @Published var currentTranscription: String = ""
     @Published var isConnected: Bool = false
@@ -257,6 +257,27 @@ class SessionViewModel: ObservableObject {
         }
     }
 
+    /// Lock Screen and Dynamic Island: shown while notes are running, a permission request waits, or the assistant works.
+    func updateLiveActivity() {
+        let agent = config.assistantName
+        let notes = MeetingNotes.shared
+        let approvals = ApprovalCenter.shared.pending
+        if let a = approvals.first {
+            LiveActivityManager.shared.update(phase: "approval", title: a.title, agent: agent)
+        } else if notes.isActive {
+            LiveActivityManager.shared.update(phase: "meeting", title: notes.title.isEmpty ? "Meeting notes" : notes.title, agent: agent, since: notes.startedAt ?? Date())
+        } else if state == .thinking {
+            LiveActivityManager.shared.update(phase: "thinking", title: "Thinking…", agent: agent)
+        } else if state == .speaking {
+            LiveActivityManager.shared.update(phase: "speaking", title: "Speaking", agent: agent)
+        } else {
+            LiveActivityManager.shared.update(phase: nil, title: "", agent: agent)
+        }
+        LiveActivityManager.shared.saveSnapshot(agent: agent, lastReply: lastAssistantText, pending: approvals.count)
+    }
+
+    private var lastAssistantText: String { transcript.last(where: { $0.role == .assistant })?.text ?? "" }
+
     private func updateNowPlaying() {
         guard config.beta.useStayAlive, isConnected else { return }
         BackgroundKeeper.shared.setNowPlaying(title: config.assistantName, status: state.rawValue)
@@ -319,6 +340,36 @@ class SessionViewModel: ObservableObject {
     // MARK: - Bridge Callbacks
 
     private func setupBridgeCallbacks() {
+        // Permission prompts from the Claude session: card, notification, watch and (on the glasses) spoken.
+        let approvals = ApprovalCenter.shared
+        approvals.sendOverSocket = { [weak self] id, decision, by in self?.bridge.sendApproval(id: id, behavior: decision.rawValue, by: by) ?? false }
+        approvals.onNew = { [weak self] a in
+            Task { @MainActor [weak self] in
+                guard let self, self.isConnected, !self.isProcessing, !self.speechManager.isSpeaking, !FocusQuiet.isOn,
+                      self.state == .standby || self.state == .listening else { return }
+                self.speechManager.stopListening()
+                self.state = .speaking
+                self.speechManager.speak(a.spokenPrompt)
+                self.observeSpeechCompletion()
+            }
+        }
+        approvals.onChange = { [weak self] in self?.updateLiveActivity() }
+        bridge.onAction = { [weak self] id, action in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let r = await PhoneActions.perform(action, config: self.config)
+                self.bridge.sendJSON(["type": "action_result", "id": id, "ok": r.ok, "message": r.message])
+            }
+        }
+        bridge.onApproval = { a in Task { @MainActor in ApprovalCenter.shared.received(a) } }
+        bridge.onApprovalDone = { id, behavior, by in Task { @MainActor in ApprovalCenter.shared.done(id: id, behavior: behavior, by: by) } }
+        WatchLink.shared.onCommand = { [weak self] command in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if command == "meeting" { self.startMeetingNotes(title: nil, source: "watch") } else { self.talkPressed("watch") }
+            }
+        }
+
         // When Claude replies via the channel
         bridge.onStep = { [weak self] kind, title, detail in
             Task { @MainActor [weak self] in
@@ -366,6 +417,7 @@ class SessionViewModel: ObservableObject {
                 message.speaker = self.speakerName
                 self.transcript.append(message)
                 self.lastReplyAsked = text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+                self.updateLiveActivity()
                 self.isProcessing = false
 
                 if let audioUrl, let url = URL(string: audioUrl) {
@@ -390,6 +442,7 @@ class SessionViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if status == "connected" {
+                    Task { @MainActor in await self.syncApprovals() }
                     self.state = .idle
                     self.errorMessage = nil
                     try? AudioSessionManager.shared.configureForVoiceChat()
@@ -503,6 +556,9 @@ class SessionViewModel: ObservableObject {
 
     /// The app came to the foreground: make sure the glasses source is trying to connect.
     func appBecameActive() {
+        config.shareConnection()
+        updateLiveActivity()
+        Task { await NoteSpotlight.refresh(enabled: config.spotlightNotes) }
         bridge.reconnectIfNeeded()
         runPendingIntentAction()
         Task { await postDailyDigest() }
@@ -608,7 +664,7 @@ class SessionViewModel: ObservableObject {
     /// so the wake word works without pressing anything first. Waits a moment so
     /// the glasses' audio route isn't changed while their session is starting.
     func autoStartListening() {
-        guard isConnected, frameSourceStatus.isConnected else { return }
+        guard isConnected, frameSourceStatus.isConnected, !FocusQuiet.isOn else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, self.isConnected, !self.speechManager.isListening,
                   !self.speechManager.isSpeaking, !self.isProcessing else { return }
@@ -856,6 +912,13 @@ class SessionViewModel: ObservableObject {
                 }
                 self.armTimer?.invalidate()
                 self.armed = false
+                // "Approve" or "deny" answers the permission request the glasses just read out.
+                if heard.trusted, let ask = ApprovalCenter.shared.pending.first, let decision = ApprovalVoice.parse(heard.text, risk: ask.risk) {
+                    await ApprovalCenter.shared.answer(ask.id, decision, by: "voice")
+                    self.speechManager.speak(decision == .allow ? "Approved." : "Denied.")
+                    self.observeSpeechCompletion()
+                    return
+                }
                 // Notes are commands you give on purpose: only speech that is certainly yours can start them.
                 if heard.trusted, let command = NoteCommand.parse(heard.text, noteWord: self.config.notes.noteWord) {
                     await self.handleNoteCommand(command, heard: heard.text)
@@ -1079,6 +1142,13 @@ class SessionViewModel: ObservableObject {
         }
     }
 
+    /// After a reconnect: ask the Mac which permission requests are still waiting.
+    func syncApprovals() async {
+        let (code, body) = await bridge.call("GET", "approvals", timeout: 8)
+        guard code == 200, let list = body["approvals"] as? [[String: Any]] else { return }
+        ApprovalCenter.shared.sync(list.compactMap(Approval.init(json:)))
+    }
+
     // MARK: - Siri and Shortcuts
 
     /// A Siri or Shortcuts action that needed the app open (listen, meeting notes), run once the Mac is connected.
@@ -1086,6 +1156,9 @@ class SessionViewModel: ObservableObject {
         guard isConnected, let action = IntentLaunch.take() else { return }
         print("[Siri] Running \(action)")
         switch action {
+        case let a where a.hasPrefix("note:"):
+            let title = String(a.dropFirst(5))
+            Task { await sendText("What's in my note \"\(title)\"?") }
         case "meeting": startMeetingNotes(title: nil, source: "siri")
         default: talkPressed("siri")
         }
@@ -1197,6 +1270,7 @@ class SessionViewModel: ObservableObject {
             return
         }
         print("[Notes] Meeting notes started (\(source))")
+        updateLiveActivity()
         speechManager.playEarcon(up: true)
         triggerNotesFeedback()
         armed = false
@@ -1284,6 +1358,7 @@ class SessionViewModel: ObservableObject {
     }
 
     func stopMeetingNotes() async {
+        defer { updateLiveActivity() }
         guard MeetingNotes.shared.isActive else { return }
         let wasCall = isCallDictation
         isCallDictation = false

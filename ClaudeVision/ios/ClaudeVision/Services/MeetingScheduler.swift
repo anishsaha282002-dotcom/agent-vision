@@ -128,6 +128,10 @@ final class NotesNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
     static let shared = NotesNotificationDelegate()
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if let id = response.notification.request.content.userInfo["approvalID"] as? String {
+            await ApprovalCenter.shared.handleNotificationAction(response.actionIdentifier, id: id)
+            return
+        }
         guard response.actionIdentifier == "notes.start" else { return }
         let title = response.notification.request.content.userInfo["title"] as? String ?? "Meeting"
         await MainActor.run {
@@ -136,6 +140,8 @@ final class NotesNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        // The approval card is already on screen while the app is open.
+        if notification.request.content.userInfo["approvalID"] != nil { return [] }
+        return [.banner, .sound]
     }
 }
