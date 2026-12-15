@@ -20,8 +20,22 @@ struct ClaudeConfig: Codable {
     /// Filming a demo: camera stays on and requests send after a shorter pause.
     var filmingMode: Bool = false
     /// Home Assistant speech engine to speak replies with (e.g. a Fish Audio
-    /// voice, "tts.my_voice"). Blank = ElevenLabs if set, else the iPhone voice.
+    /// voice, "tts.my_voice"). Used when `ttsProvider` is "homeassistant".
     var homeAssistantVoice: String = ""
+    /// Who speaks replies: "iphone", "elevenlabs" or "homeassistant". The iPhone voice
+    /// is the fallback for the other two. Blank = saved by a build without this setting.
+    var ttsProvider: String = ""
+    /// The ElevenLabs key and Home Assistant engine to speak with; blank unless selected.
+    var activeElevenLabsKey: String { ttsProvider == "elevenlabs" ? elevenLabsAPIKey : "" }
+    var activeHomeAssistantVoice: String { ttsProvider == "homeassistant" ? homeAssistantVoice : "" }
+
+    /// Older builds had no provider setting: a Home Assistant voice won, then an
+    /// ElevenLabs key, then the iPhone voice. Keep whichever was speaking.
+    mutating func chooseTTSProviderIfUnset() {
+        guard ttsProvider.isEmpty else { return }
+        ttsProvider = !homeAssistantVoice.isEmpty ? "homeassistant"
+            : !elevenLabsAPIKey.isEmpty ? "elevenlabs" : "iphone"
+    }
     /// "always": every sentence is sent. "wake": only sentences starting with
     /// "Hey Claude" (or the wake word), right after a glasses button press, or as
     /// a quick follow-up to a reply.
@@ -34,6 +48,10 @@ struct ClaudeConfig: Codable {
     /// The backup is used when the main voice is no longer installed.
     var appleVoiceId: String = "com.apple.voice.premium.en-US.Ava"
     var appleBackupVoiceId: String = "com.apple.voice.enhanced.en-US.Ava"
+    /// Who answers: "claude", "codex" (ChatGPT) or "gemini", and how hard it thinks
+    /// (a `BrainTier`). Both are chosen from the chat header.
+    var brainProvider: String = "claude"
+    var brainTier: String = BrainTier.balanced.rawValue
     /// Experiments (Settings → Beta). All off by default.
     var beta = BetaFeatures()
 
@@ -132,6 +150,7 @@ struct ClaudeConfig: Codable {
             var fresh = ClaudeConfig()
             fresh.channelToken = SecretStore.get(SecretStore.channelTokenAccount)
             fresh.elevenLabsAPIKey = SecretStore.get(SecretStore.elevenLabsAccount)
+            fresh.chooseTTSProviderIfUnset()
             return fresh
         }
         // Older builds saved these two values in plain UserDefaults JSON. If the Keychain
@@ -142,6 +161,7 @@ struct ClaudeConfig: Codable {
         if !kcToken.isEmpty { config.channelToken = kcToken } else if !config.channelToken.isEmpty { migrated = true }
         let kcKey = SecretStore.get(SecretStore.elevenLabsAccount)
         if !kcKey.isEmpty { config.elevenLabsAPIKey = kcKey } else if !config.elevenLabsAPIKey.isEmpty { migrated = true }
+        config.chooseTTSProviderIfUnset()
         if migrated { config.save() }
         return config
     }
@@ -193,7 +213,7 @@ extension ClaudeConfig {
         case gatewayHost, gatewayPort, videoFrameInterval, videoJPEGQuality, speechPauseThreshold
         case elevenLabsAPIKey, elevenLabsVoiceId, channelToken, awayHost
         case homeAssistantURL, homeAssistantFirst, filmingMode, homeAssistantVoice, listenMode, wakeWord
-        case appleVoiceId, appleBackupVoiceId, beta
+        case appleVoiceId, appleBackupVoiceId, beta, ttsProvider, brainProvider, brainTier
     }
 
     func encode(to encoder: Encoder) throws {
@@ -214,6 +234,9 @@ extension ClaudeConfig {
         try c.encode(appleVoiceId, forKey: .appleVoiceId)
         try c.encode(appleBackupVoiceId, forKey: .appleBackupVoiceId)
         try c.encode(beta, forKey: .beta)
+        try c.encode(ttsProvider, forKey: .ttsProvider)
+        try c.encode(brainProvider, forKey: .brainProvider)
+        try c.encode(brainTier, forKey: .brainTier)
     }
 }
 
@@ -243,5 +266,8 @@ extension ClaudeConfig {
         appleVoiceId = try c.decodeIfPresent(String.self, forKey: .appleVoiceId) ?? appleVoiceId
         appleBackupVoiceId = try c.decodeIfPresent(String.self, forKey: .appleBackupVoiceId) ?? appleBackupVoiceId
         beta = try c.decodeIfPresent(BetaFeatures.self, forKey: .beta) ?? beta
+        ttsProvider = try c.decodeIfPresent(String.self, forKey: .ttsProvider) ?? ttsProvider
+        brainProvider = try c.decodeIfPresent(String.self, forKey: .brainProvider) ?? brainProvider
+        brainTier = try c.decodeIfPresent(String.self, forKey: .brainTier) ?? brainTier
     }
 }

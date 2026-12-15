@@ -198,7 +198,7 @@ class SpeechManager: NSObject, ObservableObject {
             print("[Speech] ElevenLabs TTS configured (voice: \(voice.name))")
         } else {
             if elevenLabsClient != nil || !loggedNoKey {
-                print("[Speech] No ElevenLabs key — using Apple TTS fallback")
+                print("[Speech] ElevenLabs off (not selected or no key)")
                 loggedNoKey = true
             }
             elevenLabsClient = nil

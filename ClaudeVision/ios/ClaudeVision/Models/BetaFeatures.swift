@@ -13,8 +13,6 @@ struct BetaFeatures: Codable, Equatable {
     /// Answer greetings, thanks, time/date and simple facts on the phone (Apple's on-device model);
     /// everything else still goes to Claude.
     var quickAnswers = false
-    /// Run the glasses session on Claude Haiku (faster, lighter) instead of its default model.
-    var fastModel = false
     /// Wait longer when a sentence is clearly unfinished ("and…", "so…", "the…") so you aren't cut off.
     var smartPause = false
     /// If Claude is slow, say a short "One sec." so it never feels dead.
@@ -34,7 +32,6 @@ struct BetaFeatures: Codable, Equatable {
     var useOnDeviceSTT: Bool { enabled && onDeviceSTT }
     var useQuickSend: Bool { enabled && quickSend }
     var useQuickAnswers: Bool { enabled && quickAnswers }
-    var useFastModel: Bool { enabled && fastModel }
     var useSmartPause: Bool { enabled && smartPause }
     var useAcknowledge: Bool { enabled && acknowledge }
     var useFastFirstReply: Bool { enabled && fastFirstReply }
@@ -44,7 +41,7 @@ struct BetaFeatures: Codable, Equatable {
     var useBriefAnswers: Bool { enabled && briefAnswers }
 
     var anyOn: Bool {
-        enabled && (onDeviceSTT || quickSend || quickAnswers || fastModel || smartPause
+        enabled && (onDeviceSTT || quickSend || quickAnswers || smartPause
                     || acknowledge || fastFirstReply || bargeIn || stayAlive || disconnectAlerts || briefAnswers)
     }
 
@@ -55,7 +52,7 @@ struct BetaFeatures: Codable, Equatable {
 }
 
 extension BetaFeatures {
-    enum CodingKeys: String, CodingKey { case enabled, onDeviceSTT, quickSend, quickAnswers, fastModel
+    enum CodingKeys: String, CodingKey { case enabled, onDeviceSTT, quickSend, quickAnswers
         case smartPause, acknowledge, fastFirstReply, bargeIn, stayAlive, disconnectAlerts, briefAnswers
     }
 
@@ -67,7 +64,6 @@ extension BetaFeatures {
         onDeviceSTT = try c.decodeIfPresent(Bool.self, forKey: .onDeviceSTT) ?? false
         quickSend = try c.decodeIfPresent(Bool.self, forKey: .quickSend) ?? false
         quickAnswers = try c.decodeIfPresent(Bool.self, forKey: .quickAnswers) ?? false
-        fastModel = try c.decodeIfPresent(Bool.self, forKey: .fastModel) ?? false
         smartPause = try c.decodeIfPresent(Bool.self, forKey: .smartPause) ?? false
         acknowledge = try c.decodeIfPresent(Bool.self, forKey: .acknowledge) ?? false
         fastFirstReply = try c.decodeIfPresent(Bool.self, forKey: .fastFirstReply) ?? false

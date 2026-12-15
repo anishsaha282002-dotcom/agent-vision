@@ -57,6 +57,8 @@ struct TranscriptMessage: Identifiable {
     let text: String
     let timestamp: Date
     let toolCalls: [ToolCallResult]
+    /// Who answered, when that can differ from the current assistant name.
+    var speaker: String?
 
     enum Role {
         case user

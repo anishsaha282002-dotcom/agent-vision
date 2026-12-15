@@ -18,14 +18,22 @@ log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
 cd "$REPO/session" || { log "no session folder, run ./setup.sh first"; exit 1; }
 command -v tmux >/dev/null || { log "tmux not installed (brew install tmux)"; exit 1; }
 
+# Depth chosen in the app (Fast / Balanced / Deep). Passed as launch options so it applies to
+# this session only and never changes your own Claude Code defaults.
+case "$(cat "$HOME/.claude/channels/visionclaude/claude-tier" 2>/dev/null)" in
+  fast) MODEL=haiku; EFFORT=low ;;
+  deep) MODEL=opus;  EFFORT=high ;;
+  *)    MODEL=sonnet; EFFORT=medium ;;
+esac
+
 # Start clean: an old session would hold the port.
 $T kill-session -t visionclaude 2>/dev/null
-pkill -f "claude --dangerously-load-development-channels server:visionclaude" 2>/dev/null
+pkill -f "claude .*--dangerously-load-development-channels server:visionclaude" 2>/dev/null
 sleep 2
 
 $T new-session -d -s visionclaude -x 200 -y 50 \
-  "caffeinate -i claude --dangerously-load-development-channels server:visionclaude"
-log "started tmux session visionclaude"
+  "caffeinate -i claude --model $MODEL --effort $EFFORT --dangerously-load-development-channels server:visionclaude"
+log "started tmux session visionclaude ($MODEL, $EFFORT effort)"
 
 pane() { $T capture-pane -p -t visionclaude 2>/dev/null; }
 is_prompt() {  # the exact development-channels warning for server:visionclaude
@@ -57,5 +65,5 @@ done
 [ "$answered" = 0 ] && log "no development-channels prompt answered"
 
 # Stay in the foreground while the session lives, so launchd can restart it.
-while $T has-session -t visionclaude 2>/dev/null; do sleep 10; done
+while $T has-session -t visionclaude 2>/dev/null; do sleep 2; done
 log "session ended"

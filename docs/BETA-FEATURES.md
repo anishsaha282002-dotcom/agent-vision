@@ -8,7 +8,7 @@ app behaves exactly like the base build. Flags live in `ClaudeConfig.beta` (`Mod
 | On-device speech recognition | Apple SpeechAnalyzer (iOS 26+) instead of `SFSpeechRecognizer`. Audio heard while the model starts is kept (pre-roll). | iOS 26+, English model (downloads once) | Classic recognizer, automatically, on any error |
 | Quick send | A sentence ending in `. ? !` is sent after ~0.9 s of silence instead of the full pause setting. | nothing | the pause setting |
 | Quick answers on the phone | Time/date answered exactly in code; greetings, thanks, simple math and well-known facts answered by Apple's on-device model (plain text, `PASS` = not sure). 3 s timeout. Anything about you, memory, the camera, tools, the web, or the Mac always goes to Claude. Logged to the shared activity log as `on-device (beta)`. | iOS 26+, Apple Intelligence | Claude |
-| Fast brain (Haiku) | App asks the Mac (`POST /beta/model`, authed) to type `/model haiku` (or `/model default`) into the `visionclaude` tmux session. Only two fixed aliases are accepted. Re-sent on every reconnect. | `channel/server.ts` restarted with this change; session started by `run-mac.sh` | stays on the current model; failure is only logged |
+| ~~Fast brain (Haiku)~~ | Removed: typing `/model` also saved the choice as the Mac's default for every new Claude Code session. Replaced by Fast / Balanced / Deep in the chat header (see README, "Providers"). | n/a | n/a |
 
 Log lines to look for (Documents/visionclaude.log): `[Beta] active: ...`, `[Beta] Hearing: ...`,
 `[Beta] SpeechAnalyzer failed/unavailable ...`, `[Beta] Quick answer on-device in N ms`,

@@ -26,6 +26,7 @@ import { createHmac, timingSafeEqual } from 'crypto'
 import { homedir, networkInterfaces, hostname as osHostname } from 'os'
 import { join, extname, basename, resolve, sep } from 'path'
 import type { ServerWebSocket } from 'bun'
+import { Brains, type BrainId } from './brains/index'
 
 // ── Config ──────────────────────────────────────────────────────────────────
 const PORT = Number(process.env.VISIONCLAUDE_PORT ?? 18790)
@@ -98,10 +99,8 @@ function activity(): Database | null {
 }
 // A Siri/Shortcuts request waiting for Claude's reply (POST /ask). Only one at a time; the reply
 // goes back to the HTTP caller and is NOT broadcast to the glasses app.
-/** BETA: which model the app last asked the session to use ('normal' | 'fast'). Resets with the server. */
-let betaModel = 'normal'
 let askWaiter: { id: string; resolve: (text: string) => void; timer: ReturnType<typeof setTimeout> } | null = null
-let lastDeliveredId = ''
+let lastClaudeId = ''
 // The last message heard from the glasses, waiting for Claude's reply.
 let pendingHeard: { id: string; ts: number; text: string; image: boolean } | null = null
 let lastLogged: { row: number; at: number } | null = null
@@ -113,11 +112,11 @@ function recordExchange(heard: string, said: string, ts: number, runId: string, 
     lastLogged = { row: Number(res.lastInsertRowid), at: Date.now() }
   } catch (e) { log(`activity log write failed: ${e}`) }
 }
-function recordReply(text: string) {
+function recordReply(text: string, via: string) {
   const db = activity(); if (!db) return
   if (pendingHeard) {
     const p = pendingHeard; pendingHeard = null
-    recordExchange(p.text, text, p.ts / 1000, `glasses-${p.id}`, { via: 'claude', image: p.image })
+    recordExchange(p.text, text, p.ts / 1000, `glasses-${p.id}`, { via, image: p.image })
   } else if (lastLogged && Date.now() - lastLogged.at < 120_000) {
     // A second reply to the same request: add it to that row.
     try { db.query("UPDATE interactions SET said = COALESCE(said,'') || ' ' || ? WHERE id = ?").run(text, lastLogged.row) } catch {}
@@ -419,37 +418,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     switch (req.params.name) {
       case 'reply': {
         const text = speakable(args.text as string)
-        const id = nextId()
-
-        // A Siri/Shortcuts request is waiting and this reply answers it: return it to that caller only.
-        if (askWaiter && lastDeliveredId === askWaiter.id) {
-          const w = askWaiter; askWaiter = null; clearTimeout(w.timer)
-          w.resolve(text)
-          logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
-          log(`→ reply (siri): ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
-          return { content: [{ type: 'text', text: `sent ${id} (to Siri)` }] }
-        }
-
-        // Generate TTS audio in parallel
-        const audioPromise = generateTTS(text)
-
-        // Handle file attachments
-        const files = (args.files as string[] | undefined) ?? []
-        if (files[0]) {
-          assertAllowedFile(files[0])
-          mkdirSync(OUTBOX_DIR, { recursive: true })
-          const ext = extname(files[0]).toLowerCase()
-          const out = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
-          copyFileSync(files[0], join(OUTBOX_DIR, out))
-        }
-
-        const audioUrl = await audioPromise
-        broadcast({ type: 'reply', id, text, audio_url: audioUrl })
-        recordReply(text)
-        logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
-        log(`→ reply: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
-
-        return { content: [{ type: 'text', text: `sent ${id}${audioUrl ? ' (with audio)' : ''}` }] }
+        brains.answered('claude', text)
+        const sent = await sendReply(text, (args.files as string[] | undefined) ?? [], lastClaudeId, 'claude')
+        return { content: [{ type: 'text', text: sent }] }
       }
 
       case 'save_reference': {
@@ -522,8 +493,91 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
   }
 })
 
+// ── Replies and providers ───────────────────────────────────────────────────
+async function sendReply(text: string, files: string[], answering: string, brain: BrainId): Promise<string> {
+  const id = nextId()
+
+  // A Siri/Shortcuts request is waiting and this reply answers it: return it to that caller only.
+  if (askWaiter && answering === askWaiter.id) {
+    const w = askWaiter; askWaiter = null; clearTimeout(w.timer)
+    w.resolve(text)
+    logActivity({ ts: new Date().toISOString(), direction: 'out', source: brain, text: text.slice(0, 100) })
+    log(`→ reply (siri): ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
+    return `sent ${id} (to Siri)`
+  }
+
+  // Generate TTS audio in parallel
+  const audioPromise = generateTTS(text)
+
+  // Handle file attachments
+  if (files[0]) {
+    assertAllowedFile(files[0])
+    mkdirSync(OUTBOX_DIR, { recursive: true })
+    const ext = extname(files[0]).toLowerCase()
+    const out = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
+    copyFileSync(files[0], join(OUTBOX_DIR, out))
+  }
+
+  const audioUrl = await audioPromise
+  broadcast({ type: 'reply', id, text, audio_url: audioUrl })
+  recordReply(text, brain)
+  logActivity({ ts: new Date().toISOString(), direction: 'out', source: brain, text: text.slice(0, 100) })
+  log(`→ reply: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
+  return `sent ${id}${audioUrl ? ' (with audio)' : ''}`
+}
+
+/** Read each time, so a key added to .env works without a restart. */
+function geminiKey(): string {
+  if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY
+  try { return readFileSync(ENV_FILE, 'utf8').match(/^GEMINI_API_KEY=(.+)$/m)?.[1].trim() ?? '' } catch { return '' }
+}
+
+const brains = new Brains({
+  stateDir: STATE_DIR,
+  sessionDir: process.env.VISIONCLAUDE_SESSION_DIR || process.cwd(),
+  geminiKey,
+  reply: (text, brain, id) => {
+    const spoken = speakable(text)
+    brains.answered(brain, spoken)
+    void sendReply(spoken, [], id, brain)
+  },
+  log: s => log(s),
+})
+
+// Claude's model and effort are launch options (always-on/run-mac.sh reads this file), so a
+// change means restarting the session. Typing /model into it would change the Mac's default
+// for every new Claude Code session.
+const TIER_FILE = join(STATE_DIR, 'claude-tier')
+const runningTier = (() => { try { return readFileSync(TIER_FILE, 'utf8').trim() || 'balanced' } catch { return 'balanced' } })()
+
+/** True only if this server runs inside the launcher's own tmux session. */
+function launchedByLauncher(tmux: string): boolean {
+  const panes = Bun.spawnSync([tmux, '-L', 'visionclaude', 'list-panes', '-a', '-F', '#{pane_pid}'])
+  if (panes.exitCode !== 0) return false
+  const roots = new Set(panes.stdout.toString().split('\n').map(Number).filter(Boolean))
+  let pid = process.pid
+  for (let i = 0; i < 8 && pid > 1; i++) {
+    if (roots.has(pid)) return true
+    pid = Number(Bun.spawnSync(['ps', '-o', 'ppid=', '-p', String(pid)]).stdout.toString().trim())
+  }
+  return false
+}
+
+function restartClaudeFor(tier: string): boolean {
+  mkdirSync(STATE_DIR, { recursive: true })
+  writeFileSync(TIER_FILE, tier, { mode: 0o600 })
+  if (tier === runningTier) return false
+  const tmux = ['/opt/homebrew/bin/tmux', '/usr/local/bin/tmux', '/usr/bin/tmux'].find(p => existsSync(p))
+  if (!tmux || !launchedByLauncher(tmux)) return false
+  log(`restarting the Claude session for "${tier}"`)
+  setTimeout(() => Bun.spawnSync([tmux, '-L', 'visionclaude', 'kill-session', '-t', 'visionclaude']), 800)
+  return true
+}
+
 // Connect MCP over stdio
 await mcp.connect(new StdioServerTransport())
+// If Claude Code goes away, let go of the port so the next session can use it.
+process.stdin.on('end', () => { brains.stop(); process.exit(0) })
 
 // ── Deliver messages from iOS to Claude ─────────────────────────────────────
 function deliver(
@@ -532,13 +586,19 @@ function deliver(
   source: 'iphone' | 'rayban' | 'siri',
   image?: { path: string; name: string }
 ): void {
-  lastDeliveredId = id
   if (image) { lastImagePath = image.path; lastImageAt = Date.now() }
   if (text && source !== 'siri') pendingHeard = { id, ts: Date.now(), text, image: !!image }
+  // ChatGPT and Gemini are asked directly; only Claude's questions go into the session.
+  const forClaude = brains.route({ id, text, source, imagePath: image?.path })
+  if (forClaude === null) {
+    log(`← ${source} (${brains.provider}): ${text.slice(0, 60)}${image ? ` [+image: ${image.name}]` : ''}`)
+    return
+  }
+  lastClaudeId = id
   void mcp.notification({
     method: 'notifications/claude/channel',
     params: {
-      content: text || (image ? `(image from ${source})` : '(empty)'),
+      content: forClaude || (image ? `(image from ${source})` : '(empty)'),
       meta: {
         chat_id: source,
         message_id: id,
@@ -711,30 +771,16 @@ Bun.serve({
       })()
     }
 
-    // ── BETA: switch the glasses session's model (app's Settings → Beta → Fast brain) ──
-    // Types "/model <alias>" into the tmux session that run-mac.sh created. Only two fixed
-    // aliases are accepted, so nothing from the request is ever put on the command line.
-    if (url.pathname === '/beta/model' && req.method === 'POST') {
+    // ── Provider and depth, chosen in the app's chat header ──
+    if (url.pathname === '/brain') {
       return (async () => {
         if (!checkAuth(req)) return unauthorized()
-        const body = await req.json().catch(() => ({})) as { model?: string; dry?: boolean }
-        const aliases: Record<string, string> = { fast: 'haiku', normal: 'default' }
-        const want = String(body.model ?? '')
-        const alias = aliases[want]
-        if (!alias) return Response.json({ error: "model must be 'fast' or 'normal'" }, { status: 400 })
-        if (want === betaModel) return Response.json({ ok: true, model: betaModel, changed: false })
-        if (body.dry) return Response.json({ ok: true, model: betaModel, wouldType: `/model ${alias}`, dry: true })
-        const tmux = ['/opt/homebrew/bin/tmux', '/usr/local/bin/tmux', '/usr/bin/tmux'].find(p => existsSync(p))
-        if (!tmux) return Response.json({ error: 'tmux not found: the session is not started by run-mac.sh' }, { status: 501 })
-        const has = Bun.spawnSync([tmux, '-L', 'visionclaude', 'has-session', '-t', 'visionclaude'])
-        if (has.exitCode !== 0) return Response.json({ error: 'no tmux session "visionclaude"' }, { status: 409 })
-        const typed = Bun.spawnSync([tmux, '-L', 'visionclaude', 'send-keys', '-t', 'visionclaude', '-l', `/model ${alias}`])
-        await new Promise(r => setTimeout(r, 400))
-        const sent = Bun.spawnSync([tmux, '-L', 'visionclaude', 'send-keys', '-t', 'visionclaude', 'Enter'])
-        if (typed.exitCode !== 0 || sent.exitCode !== 0) return Response.json({ error: 'tmux send-keys failed' }, { status: 500 })
-        betaModel = want
-        console.error(`[beta] model -> ${alias}`)
-        return Response.json({ ok: true, model: betaModel, changed: true })
+        if (req.method !== 'POST') return Response.json(brains.describe())
+        const body = await req.json().catch(() => ({})) as { provider?: string; tier?: string }
+        const problem = brains.select(String(body.provider ?? ''), String(body.tier ?? ''))
+        if (problem) return Response.json({ error: problem }, { status: 409 })
+        const restarting = brains.provider === 'claude' && restartClaudeFor(brains.tier)
+        return Response.json({ ...brains.describe(), restarting })
       })()
     }
 
@@ -747,6 +793,7 @@ Bun.serve({
         if (body.heard && body.said) {
           recordExchange(String(body.heard).slice(0, 1000), String(body.said).slice(0, 2000), Date.now() / 1000,
             `glasses-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, { via: String(body.via ?? 'home assistant') })
+          brains.note(String(body.heard).slice(0, 1000), String(body.said).slice(0, 1000), String(body.via ?? 'home assistant').slice(0, 30))
         }
         return Response.json({ ok: true })
       } catch { return new Response('bad request', { status: 400 }) }

@@ -58,7 +58,7 @@ struct ContentView: View {
                 if viewModel.transcript.isEmpty {
                     Spacer()
                 } else {
-                    TranscriptView(messages: viewModel.transcript, assistantName: viewModel.config.assistantName)
+                    TranscriptView(messages: viewModel.transcript, assistantName: viewModel.speakerName)
                         .frame(maxHeight: .infinity)
                         .padding(.horizontal, 12)
                         .padding(.top, 8)
@@ -179,9 +179,81 @@ struct ContentView: View {
 
     private var topBar: some View {
         GlassGroup(spacing: 10) {
-            VStack(spacing: 8) {
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    statusRow
+                    settingsButton
+                }
                 chatHeader
-                statusRow
+            }
+        }
+    }
+
+    private var settingsButton: some View {
+        Button {
+            triggerHaptic(.light)
+            showSettings = true
+        } label: {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 40, height: 40)
+                .liquidGlass(Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Quick switch between providers and depth, shown once the Mac says what it has.
+    @ViewBuilder
+    private var brainSelector: some View {
+        if !viewModel.brains.isEmpty {
+            Menu {
+                Section("Provider") {
+                    ForEach(viewModel.brains) { brain in
+                        Button {
+                            triggerHaptic(.light)
+                            viewModel.selectBrain(provider: brain.id)
+                        } label: {
+                            if brain.id == viewModel.config.brainProvider {
+                                Label(brain.name, systemImage: "checkmark")
+                            } else {
+                                Text(brain.available ? brain.name : "\(brain.name) (\(brain.note))")
+                            }
+                        }
+                        .disabled(!brain.available)
+                    }
+                }
+                Section("Depth") {
+                    ForEach(BrainTier.allCases) { tier in
+                        Button {
+                            triggerHaptic(.light)
+                            viewModel.selectBrain(tier: tier.rawValue)
+                        } label: {
+                            if tier.rawValue == viewModel.config.brainTier {
+                                Label(tier.label, systemImage: "checkmark")
+                            } else {
+                                Text(tier.label)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                VStack(alignment: .trailing, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(viewModel.currentBrainName)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    Text(BrainTier(rawValue: viewModel.config.brainTier)?.label ?? "Balanced")
+                        .font(.system(size: 10))
+                        .opacity(0.65)
+                }
+                .foregroundStyle(.white)
+                .fixedSize()
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .liquidGlassCapsule(interactive: true)
             }
         }
     }
@@ -189,19 +261,20 @@ struct ContentView: View {
     /// Chat-style header: Ava's avatar (the synced glasses), her name and a status line, settings on the right.
     private var chatHeader: some View {
         HStack(spacing: 12) {
-            ZStack(alignment: .bottomTrailing) {
-                AdventurerGlassesIcon(color: .anthropicOrange)
-                    .frame(width: 30)
-                    .frame(width: 48, height: 48)
-                    .liquidGlass(Circle(), tint: Color.black.opacity(0.25))
-                Circle()
-                    .fill(viewModel.isConnected && viewModel.frameSourceStatus.isConnected ? Color.green : Color.red)
-                    .frame(width: 12, height: 12)
-                    .overlay(Circle().stroke(.black, lineWidth: 2))
-            }
+            // The status light is part of the glass content, so it draws on top of the glass.
+            AdventurerGlassesIcon(color: .anthropicOrange)
+                .frame(width: 30)
+                .frame(width: 48, height: 48)
+                .overlay(alignment: .bottomTrailing) {
+                    Circle()
+                        .fill(viewModel.isConnected && viewModel.frameSourceStatus.isConnected ? Color.green : Color.red)
+                        .frame(width: 12, height: 12)
+                        .overlay(Circle().stroke(.black, lineWidth: 2))
+                }
+                .liquidGlass(Circle(), tint: Color.black.opacity(0.25))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.config.assistantName)
+                Text(viewModel.speakerName)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                 Text(headerSubtitle)
@@ -212,17 +285,7 @@ struct ContentView: View {
 
             Spacer()
 
-            Button {
-                triggerHaptic(.light)
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 40, height: 40)
-                    .liquidGlass(Circle(), interactive: true)
-            }
-            .buttonStyle(.plain)
+            brainSelector
         }
     }
 

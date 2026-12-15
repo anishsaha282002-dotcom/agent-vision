@@ -288,23 +288,20 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     /// Upload image via HTTP multipart (for large images, avoids base64 bloat over WS)
     /// Tell the server about a request the phone answered itself (Home Assistant fast path),
     /// so it lands in the shared activity log. Best effort; failures are ignored.
-    /// BETA: ask the Mac to run the glasses session on the fast (Haiku) or normal model.
-    /// Returns a short status for the log; failures are never fatal.
-    func setSessionModel(fast: Bool) async -> String {
-        var request = URLRequest(url: config.baseURL.appendingPathComponent("beta/model"))
-        request.httpMethod = "POST"
+    /// Reads the providers the Mac offers, or (with a choice) switches to it.
+    /// nil when the Mac runs an older server or can't be reached.
+    func brain(provider: String? = nil, tier: String? = nil) async -> BrainState? {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("brain"))
         request.timeoutInterval = 8
         if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": fast ? "fast" : "normal"])
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let text = String(data: data, encoding: .utf8) ?? ""
-            return code == 200 ? "ok" : "HTTP \(code): \(text.prefix(120))"
-        } catch {
-            return error.localizedDescription
+        if let provider, let tier {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: ["provider": provider, "tier": tier])
         }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(BrainState.self, from: data)
     }
 
     func logLocalExchange(heard: String, said: String, via: String = "home assistant") {

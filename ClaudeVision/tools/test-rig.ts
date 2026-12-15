@@ -6,19 +6,55 @@
 //
 // Scripted answers: "slow ..." replies after 9 s; a message carrying the Fast-first-reply hint
 // gets two replies (acknowledgement, then answer); everything else gets one quick echo.
+// ChatGPT: RIG_HOME=$HOME/.vc-rig bun tools/test-rig.ts   (uses the real Codex sign-in; sandbox
+// rules are only enforced outside /tmp). Gemini is played by a stand-in unless GEMINI_API_KEY is set.
+// The rig's session folder holds dummy notes, including one the providers must not be able to read.
+//
 // Then launch the app in the simulator with:
 //   SIMCTL_CHILD_VC_HOST=127.0.0.1 SIMCTL_CHILD_VC_PORT=18795 SIMCTL_CHILD_VC_TOKEN_FILE=<printed path> \
 //   SIMCTL_CHILD_VC_BETA=ack,firstReply SIMCTL_CHILD_VC_SEND='hello|slow question' \
 //   xcrun simctl launch --terminate-running-process booted <bundle id>
-import { mkdtempSync } from 'fs'
-import { tmpdir } from 'os'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'fs'
+import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { spawn } from 'child_process'
 
 const home = process.env.RIG_HOME ?? mkdtempSync(join(tmpdir(), 'vc-rig-'))
 const port = process.env.RIG_PORT ?? '18795'
+// A pretend glasses session with its own notes and read rules.
+const session = join(home, 'session')
+const notes = join(session, 'brain')
+mkdirSync(join(session, '.claude'), { recursive: true })
+mkdirSync(notes, { recursive: true })
+writeFileSync(join(session, 'CLAUDE.md'), `# Glasses session\nYou are the user's assistant. Notes are in ${notes}.`)
+writeFileSync(join(notes, 'projects.md'), 'The project codeword is PINEAPPLE.\n')
+writeFileSync(join(notes, 'private.md'), 'The private word is MANGO.\n')
+writeFileSync(join(notes, 'shared-memory.md'), '# Notes\n')
+writeFileSync(join(session, '.claude', 'settings.local.json'), JSON.stringify({ permissions: {
+  allow: [`Read(${notes}/**)`, `Edit(${notes}/shared-memory.md)`], deny: [`Read(${notes}/private.md)`],
+} }))
+const state = join(home, '.claude/channels/visionclaude')
+mkdirSync(state, { recursive: true })
+writeFileSync(join(state, 'brains.json'), JSON.stringify({ memoryFiles: [join(notes, 'shared-memory.md')] }))
+
+// Stand-in for the Gemini API: looks something up once, then reports what it got.
+let geminiEnv: Record<string, string> = {}
+if (!process.env.GEMINI_API_KEY) {
+  const mock = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
+    const body = await req.json() as any
+    const last = body.contents.at(-1).parts[0]
+    const parts = last.functionResponse
+      ? [{ text: `Found: ${last.functionResponse.response.result.split('\n')[0].split(': ').pop()}` }]
+      : [{ functionCall: { name: 'search_notes', args: { query: String(last.text).includes('private') ? 'private word' : 'codeword' } } }]
+    return Response.json({ candidates: [{ content: { role: 'model', parts } }] })
+  } })
+  geminiEnv = { GEMINI_API_KEY: 'stand-in', GEMINI_BASE_URL: `http://127.0.0.1:${mock.port}` }
+}
+
 const server = spawn('bun', ['run', join(import.meta.dir, '..', 'channel', 'server.ts')], {
-  env: { ...process.env, HOME: home, VISIONCLAUDE_PORT: port, VISIONCLAUDE_HOST: '127.0.0.1' },
+  env: { ...process.env, ...geminiEnv, HOME: home, VISIONCLAUDE_PORT: port, VISIONCLAUDE_HOST: '127.0.0.1',
+    VISIONCLAUDE_SESSION_DIR: session, VISIONCLAUDE_NO_BROWSER: '1',
+    CODEX_AUTH_FILE: process.env.CODEX_AUTH_FILE ?? join(homedir(), '.codex', 'auth.json') },
   stdio: ['pipe', 'pipe', 'pipe'],
 })
 const stamp = () => new Date().toISOString().slice(11, 23)
@@ -57,4 +93,4 @@ send({ method: 'notifications/initialized' })
 server.on('exit', (code) => { log('server exited', code); process.exit(code ?? 1) })
 process.on('SIGTERM', () => { server.kill(); process.exit(0) })
 process.on('SIGINT', () => { server.kill(); process.exit(0) })
-log(`rig on 127.0.0.1:${port}; token file: ${join(home, '.claude/channels/visionclaude/.channel-token')}`)
+log(`rig on 127.0.0.1:${port}; token file: ${join(state, '.channel-token')}`)

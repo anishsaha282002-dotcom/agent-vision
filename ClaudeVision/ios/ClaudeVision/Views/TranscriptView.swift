@@ -52,7 +52,7 @@ struct MessageBubble: View {
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
                 // Role label
-                Text(isUser ? "You" : assistantName)
+                Text(isUser ? "You" : message.speaker ?? assistantName)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(isUser ? Color.white.opacity(0.8) : Color.cyan)
                     .textCase(.uppercase)

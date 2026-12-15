@@ -20,17 +20,19 @@ class SessionViewModel: ObservableObject {
     @Published var isConnected: Bool = false
     @Published var errorMessage: String?
     @Published var isProcessing: Bool = false
+    /// Providers the Mac offers; empty until it answers (or when it runs an older server).
+    @Published var brains: [BrainInfo] = []
     @Published var connectionMode: ClaudeBridge.ConnectionMode = .channel
 
     @Published var config: ClaudeConfig {
         didSet {
             bridge.updateConfig(config)
             speechManager.configureElevenLabs(
-                apiKey: config.elevenLabsAPIKey,
+                apiKey: config.activeElevenLabsKey,
                 voiceId: config.elevenLabsVoiceId
             )
             speechManager.setVoice(config.elevenLabsVoiceId)
-            speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.homeAssistantVoice)
+            speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.activeHomeAssistantVoice)
             speechManager.configureAppleVoices(primary: config.appleVoiceId, backup: config.appleBackupVoiceId)
             applyBetaFeatures()
             applyFilmingMode()
@@ -80,10 +82,10 @@ class SessionViewModel: ObservableObject {
         setupCodeDetection()
         rayBanManager.startMonitoringRegistration()
         speechManager.configureElevenLabs(
-            apiKey: config.elevenLabsAPIKey,
+            apiKey: config.activeElevenLabsKey,
             voiceId: config.elevenLabsVoiceId
         )
-        speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.homeAssistantVoice)
+        speechManager.configureHomeAssistantVoice(baseURL: config.homeAssistantBaseURL, engineId: config.activeHomeAssistantVoice)
         speechManager.configureAppleVoices(primary: config.appleVoiceId, backup: config.appleBackupVoiceId)
         applyBetaFeatures()
         #if DEBUG
@@ -121,7 +123,7 @@ class SessionViewModel: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] connected in
                 self?.isConnected = connected
-                if connected { self?.lastSentFastModel = nil; self?.syncBetaModel(); BackgroundKeeper.shared.clearDisconnectedNotice() }
+                if connected { self?.syncBrain(); BackgroundKeeper.shared.clearDisconnectedNotice() }
                 self?.applyStayAlive()
             }
             .store(in: &cancellables)
@@ -144,12 +146,11 @@ class SessionViewModel: ObservableObject {
 
     // MARK: - Beta features
 
-    private var lastSentFastModel: Bool?
 
     /// Push the Beta switches to the parts that use them. Everything off = original behaviour.
     func applyBetaFeatures() {
         let b = config.beta
-        if b.anyOn { print("[Beta] active: speech=\(b.useOnDeviceSTT) quickSend=\(b.useQuickSend) quickAnswers=\(b.useQuickAnswers) fastModel=\(b.useFastModel) smartPause=\(b.useSmartPause) ack=\(b.useAcknowledge) firstReply=\(b.useFastFirstReply) bargeIn=\(b.useBargeIn) stayAlive=\(b.useStayAlive) alerts=\(b.useDisconnectAlerts) brief=\(b.useBriefAnswers)") }
+        if b.anyOn { print("[Beta] active: speech=\(b.useOnDeviceSTT) quickSend=\(b.useQuickSend) quickAnswers=\(b.useQuickAnswers) smartPause=\(b.useSmartPause) ack=\(b.useAcknowledge) firstReply=\(b.useFastFirstReply) bargeIn=\(b.useBargeIn) stayAlive=\(b.useStayAlive) alerts=\(b.useDisconnectAlerts) brief=\(b.useBriefAnswers)") }
         speechManager.betaOnDeviceSTT = config.beta.useOnDeviceSTT
         speechManager.betaQuickSend = config.beta.useQuickSend
         speechManager.betaSmartPause = config.beta.useSmartPause
@@ -160,23 +161,50 @@ class SessionViewModel: ObservableObject {
             LocalAnswerer.assistantName = config.assistantName
             LocalAnswerer.prewarm()
         }
-        syncBetaModel()
     }
 
-    /// Tell the Mac which model the glasses session should use. Only when it changed (and, once
-    /// connected, again after a reconnect since the Mac may have restarted the session).
-    func syncBetaModel(force: Bool = false) {
-        let wantFast = config.beta.useFastModel
-        guard isConnected || force else { return }
-        guard force || lastSentFastModel != wantFast else { return }
-        // Never touch the Mac's model if the beta was never used.
-        if lastSentFastModel == nil && !wantFast && !force { lastSentFastModel = false; return }
-        lastSentFastModel = wantFast
-        Task { [bridge] in
-            let status = await bridge.setSessionModel(fast: wantFast)
-            print("[Beta] Session model → \(wantFast ? "fast (Haiku)" : "normal"): \(status)")
-            if status != "ok" { await MainActor.run { self.lastSentFastModel = nil } }
+    // MARK: - Provider and depth
+
+    /// Your own assistant name (the wake word) if you chose one; else whoever is answering.
+    var speakerName: String {
+        config.wakeWord.lowercased() == "claude" ? currentBrainName : config.assistantName
+    }
+
+    var currentBrainName: String {
+        brains.first { $0.id == config.brainProvider }?.name ?? "Claude"
+    }
+
+    /// Tell the Mac who should answer. Sent on every connect too, since the phone's choice wins.
+    func syncBrain() {
+        let provider = config.brainProvider, tier = config.brainTier
+        Task { [weak self, bridge] in
+            guard let state = await bridge.brain(provider: provider, tier: tier) else {
+                // Refused (e.g. the provider is no longer set up): show what the Mac is using.
+                if let current = await bridge.brain() {
+                    await MainActor.run { self?.adopt(current) }
+                }
+                return
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.brains = state.providers
+                print("[Brain] \(state.provider) · \(state.tier)\(state.restarting == true ? " (restarting the Claude session)" : "")")
+            }
         }
+    }
+
+    private func adopt(_ state: BrainState) {
+        brains = state.providers
+        if config.brainProvider != state.provider { config.brainProvider = state.provider }
+    }
+
+    func selectBrain(provider: String? = nil, tier: String? = nil) {
+        var next = config
+        if let provider { next.brainProvider = provider }
+        if let tier { next.brainTier = tier }
+        guard next.brainProvider != config.brainProvider || next.brainTier != config.brainTier else { return }
+        config = next
+        syncBrain()
     }
 
     /// BETA quick answers: reply on the phone when the request is simple. nil = send to Claude.
@@ -281,7 +309,9 @@ class SessionViewModel: ObservableObject {
                 }
                 BackgroundKeeper.shared.endTask("request")
                 self.ackGeneration += 1
-                self.transcript.append(TranscriptMessage(role: .assistant, text: text))
+                var message = TranscriptMessage(role: .assistant, text: text)
+                message.speaker = self.speakerName
+                self.transcript.append(message)
                 self.lastReplyAsked = text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
                 self.isProcessing = false
 

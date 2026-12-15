@@ -12,9 +12,15 @@ export ENABLE_TOOL_SEARCH=false ENABLE_CLAUDEAI_MCP_SERVERS=false
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin"
 T="tmux -L visionclaude"
 cd "$SESSION_DIR" || exit 1
+# Depth chosen in the app (Fast / Balanced / Deep), for this session only.
+case "$(cat "$HOME/.claude/channels/visionclaude/claude-tier" 2>/dev/null)" in
+  fast) MODEL=haiku; EFFORT=low ;;
+  deep) MODEL=opus;  EFFORT=high ;;
+  *)    MODEL=sonnet; EFFORT=medium ;;
+esac
 $T kill-session -t visionclaude 2>/dev/null
 $T new-session -d -s visionclaude -x 200 -y 50 \
-  "claude --model sonnet --dangerously-load-development-channels server:visionclaude"
+  "claude --model $MODEL --effort $EFFORT --dangerously-load-development-channels server:visionclaude"
 # Claude Code asks to confirm development channels on every launch; answer it.
 for i in $(seq 1 30); do
   sleep 1

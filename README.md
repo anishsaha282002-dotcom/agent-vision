@@ -25,7 +25,7 @@ This is a fork of [nathanbolda/visionclaude-glasses](https://github.com/nathanbo
 - **Liquid Glass UI** (Apple's iOS 26 glass, frosted material on older iOS): tinted glass chat bubbles, header, status pills, message box and mic button.
 - Chat-style screen: the conversation fills the display, with a glasses avatar in the header. Replies are labelled with your wake word.
 - **Apple voice pickers** (main and backup voice, with preview). Uses a Premium voice for free if you've downloaded one.
-- The ElevenLabs API key section is back in Settings. Paste a key to use ElevenLabs, clear it to go back to Apple voices.
+- **Choose who speaks** with Settings → Voice & Speech → TTS Provider: iPhone, ElevenLabs or Home Assistant. The ElevenLabs key section shows only when ElevenLabs is selected, and the iPhone voice is the fallback.
 
 **Reliability and background use**
 - Starts the glasses connection at launch, keeps retrying, logs what the glasses report, and can force a fresh registration with Meta AI.
@@ -41,11 +41,28 @@ This is a fork of [nathanbolda/visionclaude-glasses](https://github.com/nathanbo
 
 **Beta features** (Settings → Beta, all off by default, one master switch)
 
-On-device speech recognition · quick send · smart pause · quick answers on the phone · brief answers · "one sec" filler · fast first reply · interrupt by talking · Haiku fast model · lock-screen and AirPods controls · offline alert.
+On-device speech recognition · quick send · smart pause · quick answers on the phone · brief answers · "one sec" filler · fast first reply · interrupt by talking · lock-screen and AirPods controls · offline alert.
 
 These are experiments: most have not been proven on real glasses yet. What each does and what has been checked is in [docs/BETA-FEATURES.md](docs/BETA-FEATURES.md). Ideas not built are in [docs/OPTIMIZATION-EXPLORATION.md](docs/OPTIMIZATION-EXPLORATION.md).
 
 ---
+
+## Providers
+
+Switch who answers, and how hard it thinks, from the button at the top right of the chat.
+
+| Provider | How it connects | Fast | Balanced | Deep |
+|---|---|---|---|---|
+| Claude | the Claude Code session | Haiku, low | Sonnet, medium | Opus, high |
+| ChatGPT | Codex CLI, your ChatGPT sign-in | Luna, low | best Sol you have, medium | best Astra you have, high |
+| Gemini | Gemini API, your API key | Flash Lite | Flash | Pro |
+
+- **Claude's** choice restarts the glasses session (10 to 30 seconds, and it starts a fresh conversation).
+- **ChatGPT** needs [Codex](https://developers.openai.com/codex) installed and `codex login`. Which models you get depends on your plan and Codex version; otherwise Codex's default is used.
+- **Gemini** needs a key from [Google AI Studio](https://aistudio.google.com/apikey) in `~/.claude/channels/visionclaude/.env` as `GEMINI_API_KEY=...`. Gemini CLI no longer serves personal accounts, so it isn't used. Google may use free-tier requests to improve its products.
+- **Shared awareness:** the server keeps the last conversations and gives whichever provider you switch to what it missed. Put memory files to load in `~/.claude/channels/visionclaude/brains.json`: `{"memoryFiles": ["/path/to/memory.md"]}`.
+- **Same limits:** ChatGPT and Gemini may read only what `session/.claude/settings.local.json` lets Claude read. ChatGPT runs sandboxed (no writes, no network); Gemini has only two read-only lookups. Home Assistant and save tools stay with Claude.
+- **Your data:** switching to ChatGPT or Gemini sends your request, photos, recent conversations and memory files to OpenAI or Google.
 
 ## What's fixed compared with the original VisionClaude
 

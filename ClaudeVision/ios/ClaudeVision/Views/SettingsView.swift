@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 struct SettingsView: View {
     @Binding var config: ClaudeConfig
@@ -10,6 +11,9 @@ struct SettingsView: View {
     let onConnect: () -> Void
     let onConnectGlasses: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var installedVoices = AppleVoices.installedEnglish()
     @State private var testResult: String?
     @State private var isTesting = false
     @State private var showRayBanInstructions = false
@@ -34,8 +38,10 @@ struct SettingsView: View {
                 // -- Voice & Speech --
                 voiceSection
 
-                // -- ElevenLabs (optional: paste a key to speak with an ElevenLabs voice instead of the Apple voices) --
-                elevenLabsSection
+                // -- ElevenLabs key and voice, only when it is the selected TTS provider --
+                if config.ttsProvider == "elevenlabs" {
+                    elevenLabsSection
+                }
 
                 // -- Meta Ray-Ban Glasses --
                 rayBanSection
@@ -220,18 +226,6 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                     .onChange(of: haToken) { _, newValue in HomeAssistantToken.save(newValue) }
             }
-
-            HStack(spacing: 14) {
-                settingIcon("waveform", color: .orange)
-                Picker("Voice", selection: $config.homeAssistantVoice) {
-                    Text("iPhone / ElevenLabs").tag("")
-                    ForEach(haVoices, id: \.id) { v in Text(v.name).tag(v.id) }
-                    if !config.homeAssistantVoice.isEmpty && !haVoices.contains(where: { $0.id == config.homeAssistantVoice }) {
-                        Text(config.homeAssistantVoice).tag(config.homeAssistantVoice)
-                    }
-                }
-            }
-            .task(id: config.homeAssistantURL + haToken) { await loadHAVoices() }
 
             Toggle(isOn: $config.homeAssistantFirst) {
                 HStack(spacing: 14) {
@@ -612,19 +606,27 @@ struct SettingsView: View {
                     .tint(accentColor)
             }
 
-            appleVoicePickers
-
             HStack(spacing: 14) {
                 settingIcon("speaker.wave.3.fill", color: .green)
-                Text("TTS Provider")
-                Spacer()
-                Text(config.homeAssistantVoice.isEmpty ? "iPhone" : "Home Assistant")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.fill.tertiary, in: Capsule())
+                Picker("TTS Provider", selection: $config.ttsProvider) {
+                    Text("iPhone").tag("iphone")
+                    Text("ElevenLabs").tag("elevenlabs")
+                    Text("Home Assistant").tag("homeassistant")
+                }
             }
+            .task(id: config.homeAssistantURL + haToken) { await loadHAVoices() }
+
+            if config.ttsProvider == "homeassistant" {
+                homeAssistantVoicePicker
+            }
+
+            if config.ttsProvider != "iphone" {
+                Text("The iPhone voice below is used if \(config.ttsProvider == "elevenlabs" ? "ElevenLabs" : "Home Assistant") can't speak.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            appleVoicePickers
         } header: {
             Label("Voice & Speech", systemImage: "mic.circle")
                 .textCase(nil)
@@ -632,12 +634,35 @@ struct SettingsView: View {
         }
     }
 
+    private var homeAssistantVoicePicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 14) {
+                settingIcon("house.fill", color: .orange)
+                Picker("HA Voice", selection: $config.homeAssistantVoice) {
+                    Text("Choose a voice").tag("")
+                    ForEach(haVoices, id: \.id) { v in Text(v.name).tag(v.id) }
+                    if !config.homeAssistantVoice.isEmpty && !haVoices.contains(where: { $0.id == config.homeAssistantVoice }) {
+                        Text(config.homeAssistantVoice).tag(config.homeAssistantVoice)
+                    }
+                }
+            }
+            if config.homeAssistantBaseURL == nil || haToken.isEmpty {
+                Text("Add your Home Assistant address and access token above to list its voices.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     // MARK: - Apple voice pickers
 
     @ViewBuilder
     private var appleVoicePickers: some View {
-        let voices = AppleVoices.installedEnglish()
+        let voices = installedVoices
         VStack(alignment: .leading, spacing: 10) {
+            if !voices.contains(where: { $0.quality != .default }) {
+                missingVoiceNotice
+            }
             HStack(spacing: 14) {
                 settingIcon("person.wave.2.fill", color: .green)
                 Picker("Voice", selection: $config.appleVoiceId) {
@@ -669,8 +694,42 @@ struct SettingsView: View {
             } label: {
                 Label("Preview voice", systemImage: "play.circle.fill")
             }
-            Text("Premium voices sound best. To add more: iPhone Settings → Accessibility → Spoken Content → Voices → English, then download a Premium voice. The backup voice is used if the main one gets removed.")
+            Text("Premium voices sound best. To add more: iPhone Settings → \(voiceDownloadPath), then download a Premium voice. The backup voice is used if the main one gets removed.")
                 .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        // A voice can be downloaded while the app is in the background.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { installedVoices = AppleVoices.installedEnglish() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification).receive(on: RunLoop.main)) { _ in
+            installedVoices = AppleVoices.installedEnglish()
+        }
+    }
+
+    /// Where iOS keeps the voice downloads. iOS 26 renamed Spoken Content.
+    private var voiceDownloadPath: String {
+        if #available(iOS 26.0, *) {
+            return "Accessibility → Read & Speak → Voices → English"
+        }
+        return "Accessibility → Spoken Content → Voices → English"
+    }
+
+    /// Shown while only basic voices are installed. iOS has no public link to the download screen.
+    private var missingVoiceNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Only basic voices are installed", systemImage: "arrow.down.circle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.orange)
+            Text("For a natural sounding voice, download a free Premium or Enhanced one. In the Settings app, open \(voiceDownloadPath), pick a voice (Ava is the default here), then come back.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            }
+            .buttonStyle(.borderless)
+            Text("It opens on VisionClaude's page. Tap Back until you reach the main Settings list.")
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
     }
@@ -704,10 +763,9 @@ struct SettingsView: View {
                 betaToggle("On-device speech recognition", "Apple's newer SpeechAnalyzer instead of the classic recognizer. Falls back automatically if it can't run.", "waveform", $config.beta.onDeviceSTT)
                 betaToggle("Quick send", "After a finished sentence, send after a short pause (about 1 s) instead of the full pause setting.", "bolt.fill", $config.beta.quickSend)
                 betaToggle("Quick answers on the phone", "Greetings, thanks, time/date and simple facts are answered instantly on the phone. Anything else still goes to Claude.", "iphone.gen3", $config.beta.quickAnswers)
-                betaToggle("Fast brain (Haiku)", "Runs the glasses session on Claude Haiku: quicker replies, less depth. Switch off to return to the normal model.", "hare.fill", $config.beta.fastModel)
                 betaToggle("Smart pause", "Waits a little longer when a sentence is clearly unfinished (\"and…\", \"so…\", \"the…\") so you aren't cut off.", "ellipsis.bubble.fill", $config.beta.smartPause)
                 betaToggle("Brief spoken answers", "Asks Claude to keep spoken answers to one or two sentences, so replies start and finish sooner. Adds a short line to what's sent.", "text.badge.minus", $config.beta.briefAnswers)
-                betaToggle("Say \"one sec\" when Claude is slow", "If there's no reply after 5 seconds, Ava says a short filler so it never feels dead.", "hourglass", $config.beta.acknowledge)
+                betaToggle("Say \"one sec\" when \(config.assistantName) is slow", "If there's no reply after 5 seconds, \(config.assistantName) says a short filler so it never feels dead.", "hourglass", $config.beta.acknowledge)
                 betaToggle("Fast first reply", "Claude answers in two steps: a quick spoken acknowledgement, then the full answer. Adds a short line to what's sent.", "bubble.left.and.bubble.right.fill", $config.beta.fastFirstReply)
                 betaToggle("Interrupt by talking", "Talk over a reply to stop it and take your turn. Works only with the glasses or a headset mic.", "hand.raised.fill", $config.beta.bargeIn)
                 betaToggle("Lock screen & AirPods control", "Plays inaudible audio so iOS keeps the app running, and shows a lock-screen card. An AirPods or headset button press acts like the talk button.", "lock.iphone", $config.beta.stayAlive)
