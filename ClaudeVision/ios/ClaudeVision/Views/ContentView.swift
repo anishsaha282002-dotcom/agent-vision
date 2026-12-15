@@ -114,8 +114,8 @@ struct ContentView: View {
 
                 // -- Bottom Controls (frosted glass) --
                 bottomControls
-                    .padding(.top, 8)
-                    .padding(.bottom, 8)
+                    .padding(.top, 6)
+                    .padding(.bottom, 6)
             }
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
@@ -591,7 +591,7 @@ struct ContentView: View {
                     if viewModel.state == .listening {
                         Circle()
                             .stroke(Color.red.opacity(0.3), lineWidth: 3)
-                            .frame(width: 82, height: 82)
+                            .frame(width: 68, height: 68)
                             .scaleEffect(viewModel.state == .listening ? 1.15 : 1.0)
                             .opacity(viewModel.state == .listening ? 0 : 1)
                             .animation(
@@ -602,9 +602,9 @@ struct ContentView: View {
 
                     // Main button
                     Color.clear
-                        .frame(width: 72, height: 72)
+                        .frame(width: 60, height: 60)
                         .liquidGlass(Circle(), tint: micButtonColor.opacity(0.75), interactive: true)
-                        .shadow(color: micButtonColor.opacity(0.35), radius: 12, y: 4)
+                        .shadow(color: micButtonColor.opacity(0.35), radius: 10, y: 3)
 
                     if viewModel.isProcessing {
                         ProgressView()
@@ -612,7 +612,7 @@ struct ContentView: View {
                             .scaleEffect(1.1)
                     } else {
                         Image(systemName: micButtonIcon)
-                            .font(.system(size: 26, weight: .semibold))
+                            .font(.system(size: 22, weight: .semibold))
                             .foregroundStyle(.white)
                             .contentTransition(.symbolEffect(.replace))
                     }
@@ -624,7 +624,7 @@ struct ContentView: View {
             Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
         }
         .padding(.horizontal, 24)
-        .padding(.vertical, 12)
+        .padding(.vertical, 4)
         .padding(.horizontal, 12)
     }
 

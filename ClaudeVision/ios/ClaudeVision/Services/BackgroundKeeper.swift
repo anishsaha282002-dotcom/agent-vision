@@ -53,6 +53,14 @@ final class BackgroundKeeper {
 
     func startKeepAlive() {
         guard player?.isPlaying != true else { return }
+        // iOS only keeps an app running in the background for audio that plays in a playback-capable,
+        // active session. Before the mic has started the session is still the default (ambient), and
+        // the "keep-alive" would let the app be suspended and the connection to the Mac die.
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playAndRecord && session.category != .playback {
+            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        }
+        try? session.setActive(true)
         do {
             let p = try AVAudioPlayer(data: Self.silentWAV())
             p.numberOfLoops = -1
@@ -60,7 +68,7 @@ final class BackgroundKeeper {
             p.prepareToPlay()
             p.play()
             player = p
-            print("[Background] Silent keep-alive started")
+            print("[Background] Silent keep-alive started (audio session: \(session.category.rawValue), active audio: \(p.isPlaying))")
         } catch {
             print("[Background] Keep-alive failed: \(error.localizedDescription)")
         }

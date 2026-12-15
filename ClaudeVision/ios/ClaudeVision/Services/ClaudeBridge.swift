@@ -100,8 +100,12 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// Picks the host to use: home when it answers, otherwise the away host
-    /// (e.g. the Mac's Tailscale name). Both are probed at the same time.
+    /// The route that last answered, used when neither answers right now (a dormant VPN, a weak signal).
+    private var lastGoodRoute = "home"
+
+    /// Picks the host to use: home when it answers, otherwise the away host (e.g. the Mac's
+    /// Tailscale name). Both are probed at the same time. Home is on the same Wi-Fi, so it answers
+    /// at once or not at all; away may need a few seconds to wake a sleeping VPN tunnel, so it gets longer.
     private func selectHost() async -> ClaudeConfig {
         let base = baseConfig
         guard base.awayHostIsUsable else { return base }
@@ -110,13 +114,20 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
             return base.using(host: base.cleanAwayHost)
         }
         let away = base.using(host: base.cleanAwayHost)
-        async let homeOK = Self.probe(base)
-        async let awayOK = Self.probe(away)
-        let (h, a) = await (homeOK, awayOK)
-        let useAway = !h && a
-        print("[Bridge] Host probe: home=\(h) away=\(a) → \(useAway ? "away" : "home")")
-        await MainActor.run { self.activeRoute = useAway ? "away" : "home" }
-        return useAway ? away : base
+        let answered: String? = await withTaskGroup(of: (Bool, Bool).self) { group in
+            group.addTask { (false, await Self.probe(base, timeout: 1.5)) }
+            group.addTask { (true, await Self.probe(away, timeout: 8)) }
+            var awayOK = false
+            for await (isAway, ok) in group {
+                if isAway { awayOK = ok } else if ok { group.cancelAll(); return "home" }
+            }
+            return awayOK ? "away" : nil
+        }
+        let route = answered ?? lastGoodRoute
+        if answered != nil { lastGoodRoute = route }
+        print("[Bridge] Host probe: \(answered ?? "neither answered") → \(route)")
+        await MainActor.run { self.activeRoute = route }
+        return route == "away" ? away : base
     }
 
     // MARK: - Channel Mode (WebSocket)
@@ -166,12 +177,56 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         receiveMessage(on: task)
     }
 
-    /// The app came to the front: if we're offline, try right now instead of waiting.
+    /// The app came to the front: if we're offline, try right now instead of waiting. If we think
+    /// we're online, check it: after the phone slept the socket is often dead without anyone telling us.
     func reconnectIfNeeded() {
-        guard !isManualDisconnect, !isConnected, webSocket != nil else { return }
+        guard !isManualDisconnect, webSocket != nil else { return }
+        if isConnected { verifyConnection(timeout: 4); return }
         print("[Bridge] Not connected; reconnecting now")
         reconnectAttempts = 0
         openWebSocket()
+    }
+
+    /// Pings the Mac. No answer in `timeout` seconds means the connection is dead (iOS only reports
+    /// that after minutes), so drop it and connect again.
+    func verifyConnection(timeout: TimeInterval = 8) {
+        guard !isManualDisconnect, isConnected, let task = webSocket else { return }
+        final class Flag { var answered = false }
+        let flag = Flag()
+        task.sendPing { [weak self] error in
+            DispatchQueue.main.async {
+                flag.answered = true
+                guard let self, task === self.webSocket else { return }
+                if let error {
+                    print("[Bridge] Ping failed: \(error.localizedDescription); reconnecting")
+                    self.dropAndReconnect()
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            guard let self, !flag.answered, task === self.webSocket, self.isConnected else { return }
+            print("[Bridge] No answer to a ping in \(Int(timeout)) s; the connection is dead, reconnecting")
+            self.dropAndReconnect()
+        }
+    }
+
+    /// True once connected. When it isn't, reconnects and waits up to `timeout` seconds, so a message
+    /// typed after a long idle goes out instead of vanishing into a dead socket.
+    func ensureConnected(timeout: TimeInterval = 10) async -> Bool {
+        if isConnected { return true }
+        await MainActor.run { self.reconnectIfNeeded() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if isConnected { return true }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        return isConnected
+    }
+
+    private func dropAndReconnect() {
+        isConnected = false
+        reconnectAttempts = 0
+        openWebSocket()   // replaces the old socket and picks home/away again
     }
 
     func disconnect() {
@@ -279,6 +334,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         webSocket?.send(.string(jsonString)) { error in
             if let error {
                 print("[Bridge] WebSocket send error: \(error)")
+                DispatchQueue.main.async { self.dropAndReconnect() }
             }
         }
 
@@ -437,17 +493,8 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
     private func startPingTimer() {
         pingTimer?.invalidate()
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            guard let task = self?.webSocket else { return }
-            task.sendPing { error in
-                guard let error else { return }
-                print("[Bridge] Ping failed: \(error)")
-                DispatchQueue.main.async {
-                    guard let self, task === self.webSocket else { return }
-                    self.isConnected = false
-                    self.attemptReconnect()
-                }
-            }
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
+            self?.verifyConnection(timeout: 10)
         }
     }
 

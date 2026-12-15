@@ -689,7 +689,8 @@ class SessionViewModel: ObservableObject {
             if micFailures >= 3 { speechManager.rebuildAudioEngine() }
             if !micRetryPending {
                 micRetryPending = true
-                let delay = micFailures < 3 ? 1.0 : 2.5
+                // In the background iOS won't start a recording at all, so don't spin: look again every 15 s.
+                let delay = UIApplication.shared.applicationState != .active ? 15.0 : (micFailures < 3 ? 1.0 : 2.5)
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self else { return }
                     self.micRetryPending = false
@@ -896,6 +897,16 @@ class SessionViewModel: ObservableObject {
             // Camera runs only on demand: a double press, or words like "this"/"that".
             image = wantsLook ? await rayBanManager.captureFrame() : nil
             source = "rayban"
+        }
+
+        if bridge.mode == .channel, !(await bridge.ensureConnected()) {
+            // After a long idle the connection can be gone: say so instead of waiting in silence.
+            print("[Session] Not connected to the Mac; not sending")
+            BackgroundKeeper.shared.endTask("request")
+            errorMessage = "Can't reach your Mac right now. Check that Tailscale or Wi-Fi is on, then try again."
+            isProcessing = false
+            state = .idle
+            return
         }
 
         if !attachments.isEmpty {

@@ -1,6 +1,7 @@
 import Foundation
 import Speech
 import AVFoundation
+import UIKit
 
 // MARK: - ElevenLabs Voice Directory
 
@@ -349,6 +350,13 @@ class SpeechManager: NSObject, ObservableObject {
         } catch {
             // Never let an experiment leave the app deaf: drop the keep-alive sound and try once more.
             guard BackgroundKeeper.shared.isKeepingAlive else { throw error }
+            // In the background iOS refuses to start a new recording, whatever we do. Dropping the
+            // keep-alive sound then would only get the app suspended and the Mac connection lost,
+            // so leave it playing; listening starts again when the app is back in front.
+            guard UIApplication.shared.applicationState == .active else {
+                print("[Speech] Mic can't start in the background; keeping the keep-alive sound so the connection survives")
+                throw error
+            }
             print("[Speech] Mic start failed with keep-alive audio playing; stopping it and retrying")
             BackgroundKeeper.shared.stopKeepAlive()
             audioEngine.prepare()
@@ -362,10 +370,10 @@ class SpeechManager: NSObject, ObservableObject {
     }
 
     private func stopMic() {
-        if micRunning || audioEngine.isRunning {
-            audioEngine.stop()
-            audioEngine.inputNode.removeTap(onBus: 0)
-        }
+        if micRunning || audioEngine.isRunning { audioEngine.stop() }
+        // Always: a start that failed after the tap went on leaves it behind, and installing a second
+        // one crashes the app ("nullptr == Tap()"). Removing a tap that isn't there does nothing.
+        audioEngine.inputNode.removeTap(onBus: 0)
         micRunning = false
     }
 

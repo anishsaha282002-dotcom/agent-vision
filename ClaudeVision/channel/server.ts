@@ -21,7 +21,7 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync, readdirSync, unlinkSync, chmodSync, realpathSync } from 'fs'
+import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync, readdirSync, unlinkSync, chmodSync, realpathSync, appendFileSync, renameSync } from 'fs'
 import { createHmac, timingSafeEqual } from 'crypto'
 import { homedir, networkInterfaces, hostname as osHostname } from 'os'
 import { join, extname, basename, resolve, sep } from 'path'
@@ -254,8 +254,16 @@ function broadcast(m: WireOut) {
   for (const ws of clients) if (ws.readyState === 1) ws.send(data)
 }
 
+const LOG_FILE = join(STATE_DIR, 'server.log')
 function log(msg: string) {
-  process.stderr.write(`[visionclaude] ${msg}\n`)
+  const line = `[visionclaude] ${msg}\n`
+  process.stderr.write(line)
+  // Also kept on disk (the stderr of a session's MCP server is gone after a restart). Two files, 1 MB each.
+  try {
+    mkdirSync(STATE_DIR, { recursive: true })
+    if (existsSync(LOG_FILE) && statSync(LOG_FILE).size > 1_000_000) renameSync(LOG_FILE, LOG_FILE + '.1')
+    appendFileSync(LOG_FILE, `${new Date().toISOString()} ${line.replace(/(Token:\s*)\S+/gi, '$1[hidden]')}`, { mode: 0o600 })
+  } catch {}
 }
 
 // ── ElevenLabs TTS ──────────────────────────────────────────────────────────
@@ -914,6 +922,9 @@ Bun.serve({
   },
 
   websocket: {
+    // The phone pings every 25 s; a socket silent for 5 minutes is dead.
+    idleTimeout: 300,
+    sendPings: true,
     open: ws => {
       clients.add(ws)
       log(`📱 client connected (${clients.size} total)`)
