@@ -16,7 +16,7 @@ export const NAMES: Record<BrainId, string> = { claude: 'Claude', codex: 'ChatGP
 // Claude's models per tier are set where the session starts: always-on/run-mac.sh.
 const CODEX_MODELS: Record<Tier, CodexModel> = {
   fast: { models: ['gpt-6-luna', 'gpt-5.6-luna'], effort: 'low' },
-  balanced: { models: ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-luna'], effort: 'medium' },
+  balanced: { models: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-luna'], effort: 'medium' },
   deep: { models: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-luna'], effort: 'high' },
 }
 const GEMINI_MODELS: Record<Tier, string> = {
