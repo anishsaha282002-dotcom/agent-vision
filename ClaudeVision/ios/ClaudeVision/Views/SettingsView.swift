@@ -105,7 +105,7 @@ struct SettingsView: View {
                         .fill(isConnected ? .green.opacity(0.15) : .red.opacity(0.15))
                         .frame(width: 36, height: 36)
                     Image(systemName: isConnected ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .font(.system(size: 20))
+                        .scaledFont(20)
                         .foregroundStyle(isConnected ? .green : .red)
                 }
 
@@ -315,7 +315,7 @@ struct SettingsView: View {
                         .fill(modeManager.activeMode.swiftColor.opacity(0.15))
                         .frame(width: 36, height: 36)
                     Image(systemName: modeManager.activeMode.icon)
-                        .font(.system(size: 18))
+                        .scaledFont(18)
                         .foregroundStyle(modeManager.activeMode.swiftColor)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -338,7 +338,7 @@ struct SettingsView: View {
                             .fill(mode.swiftColor.opacity(0.15))
                             .frame(width: 30, height: 30)
                         Image(systemName: mode.icon)
-                            .font(.system(size: 14, weight: .medium))
+                            .scaledFont(14, weight: .medium)
                             .foregroundStyle(mode.swiftColor)
                     }
                     Text(mode.name)
@@ -361,7 +361,7 @@ struct SettingsView: View {
                                 .fill(mode.swiftColor.opacity(0.15))
                                 .frame(width: 30, height: 30)
                             Image(systemName: mode.icon)
-                                .font(.system(size: 14, weight: .medium))
+                                .scaledFont(14, weight: .medium)
                                 .foregroundStyle(mode.swiftColor)
                         }
                         VStack(alignment: .leading, spacing: 1) {
@@ -373,7 +373,7 @@ struct SettingsView: View {
                         }
                         Spacer()
                         Image(systemName: "star.fill")
-                            .font(.system(size: 10))
+                            .scaledFont(10)
                             .foregroundStyle(mode.swiftColor.opacity(0.6))
                     }
                 }
@@ -485,7 +485,7 @@ struct SettingsView: View {
                         .fill(accentColor.opacity(0.15))
                         .frame(width: 36, height: 36)
                     Image(systemName: "eyeglasses")
-                        .font(.system(size: 18))
+                        .scaledFont(18)
                         .foregroundStyle(accentColor)
                 }
 
@@ -901,7 +901,7 @@ struct SettingsView: View {
                             Button {
                                 if on { config.notes.workDays.removeAll { $0 == day } } else { config.notes.workDays.append(day) }
                             } label: {
-                                Text(letter).font(.system(size: 13, weight: .semibold))
+                                Text(letter).scaledFont(13, weight: .semibold)
                                     .frame(width: 34, height: 34)
                                     .background(on ? accentColor.opacity(0.85) : Color.white.opacity(0.1), in: Circle())
                                     .foregroundStyle(.white)
@@ -932,7 +932,7 @@ struct SettingsView: View {
                         settingIcon("list.bullet.rectangle", color: .orange)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Action items to Reminders")
-                            Text("Each action item from a meeting becomes a reminder in a list called Agent Vision, noting which meeting it came from.")
+                            Text("Each action item from a meeting becomes a reminder in a list called Vision Agent - Claude (named after the assistant), noting which meeting it came from.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -952,7 +952,7 @@ struct SettingsView: View {
                         settingIcon("note.text.badge.plus", color: .orange)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Copy meeting notes to Apple Notes")
-                            Text("The Mac puts each finished meeting note in a Notes folder called Agent Vision, which iCloud syncs to your devices. The first time, macOS asks whether to allow it to control Notes: answer on the Mac.")
+                            Text("The Mac puts each finished meeting note in an iCloud Notes folder called Vision Agent - Claude (named after the assistant), which syncs to your devices. It needs Notes to be turned on for iCloud. The first time, macOS asks whether to allow it to control Notes: answer on the Mac.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -1198,7 +1198,7 @@ struct SettingsView: View {
                 .fill(color.opacity(0.15))
                 .frame(width: 30, height: 30)
             Image(systemName: name)
-                .font(.system(size: 14, weight: .medium))
+                .scaledFont(14, weight: .medium)
                 .foregroundStyle(color)
         }
     }
@@ -1286,7 +1286,7 @@ struct AddCustomModeView: View {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             } label: {
                                 Image(systemName: icon)
-                                    .font(.system(size: 16, weight: .medium))
+                                    .scaledFont(16, weight: .medium)
                                     .foregroundStyle(selectedIcon == icon ? .white : .primary)
                                     .frame(width: 36, height: 36)
                                     .background(
@@ -1317,7 +1317,7 @@ struct AddCustomModeView: View {
                                             .strokeBorder(.white, lineWidth: 2.5)
                                             .frame(width: 36, height: 36)
                                         Image(systemName: "checkmark")
-                                            .font(.system(size: 12, weight: .bold))
+                                            .scaledFont(12, weight: .bold)
                                             .foregroundStyle(.white)
                                     }
                                 }
@@ -1351,7 +1351,7 @@ struct AddCustomModeView: View {
                                 .fill(previewColor.opacity(0.15))
                                 .frame(width: 40, height: 40)
                             Image(systemName: selectedIcon)
-                                .font(.system(size: 20, weight: .medium))
+                                .scaledFont(20, weight: .medium)
                                 .foregroundStyle(previewColor)
                         }
                         VStack(alignment: .leading, spacing: 2) {
@@ -1431,7 +1431,7 @@ struct RayBanInstructionsView: View {
                                 .fill(accentColor.opacity(0.15))
                                 .frame(width: 56, height: 56)
                             Image(systemName: "eyeglasses")
-                                .font(.system(size: 28))
+                                .scaledFont(28)
                                 .foregroundStyle(accentColor)
                         }
                         VStack(alignment: .leading, spacing: 2) {
@@ -1513,7 +1513,7 @@ struct RayBanInstructionsView: View {
     private func bulletPoint(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "circle.fill")
-                .font(.system(size: 5))
+                .scaledFont(5)
                 .foregroundStyle(accentColor)
                 .padding(.top, 7)
             Text(text)

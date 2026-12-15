@@ -23,7 +23,8 @@ struct ClaudeVisionApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .preferredColorScheme(.dark)
+                // Text follows the user's size setting; the largest accessibility sizes are capped so the controls still fit.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .onOpenURL { url in
                     // Handle Meta AI callback after registration/permission
                     guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),

@@ -206,7 +206,7 @@ final class MeetingNotes: ObservableObject {
     }
 
     /// Ends the meeting, writes the notes and drops the text. nil when too little was said to be worth saving.
-    func finish(settings: NotesSettings, bridge: ClaudeBridge, recovered: Saved? = nil, minWords: Int = 15) async -> Outcome? {
+    func finish(settings: NotesSettings, bridge: ClaudeBridge, recovered: Saved? = nil, minWords: Int = 15, agent: String = "Claude") async -> Outcome? {
         let parts = recovered?.segments ?? segments
         let started = recovered?.startedAt ?? startedAt ?? Date()
         let givenTitle = recovered?.title ?? title
@@ -233,6 +233,7 @@ final class MeetingNotes: ObservableObject {
             "startedAt": ISO8601DateFormatter().string(from: started),
             "source": src,
             "appleNotes": settings.appleNotesCopy,
+            "agent": agent,
         ]
         // The transcript is only kept if you asked for it, or when there is no summary (so nothing is lost).
         if settings.keepTranscript || (data == nil && !brief) { json["transcript"] = transcript }

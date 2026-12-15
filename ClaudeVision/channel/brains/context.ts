@@ -8,7 +8,7 @@ import { join, resolve, sep } from 'path'
 export type Turn = { ts: number; role: 'user' | 'assistant'; brain: string; text: string }
 
 const NEW_CONVERSATION_GAP = 30 * 60_000
-const KEEP_TURNS = 600
+const KEEP_TURNS = 2000   // also what the app can scroll back through
 const MODEL_NAMES: Record<string, string> = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Gemini' }
 
 export class Journal {

@@ -22,7 +22,8 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { Notes } from './notes'
-import { appleNotesBody, copyToAppleNotes } from './applenotes'
+import { ClaudeActivity, splitThoughts, type Step } from './activity'
+import { appleNotesBody, appleNotesFolder, copyToAppleNotes } from './applenotes'
 import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync, readdirSync, unlinkSync, chmodSync, realpathSync, appendFileSync, renameSync } from 'fs'
 import { createHmac, timingSafeEqual } from 'crypto'
 import { homedir, networkInterfaces, hostname as osHostname } from 'os'
@@ -106,6 +107,7 @@ function activity(): Database | null {
 // goes back to the HTTP caller and is NOT broadcast to the glasses app.
 let askWaiter: { id: string; resolve: (text: string) => void; timer: ReturnType<typeof setTimeout> } | null = null
 let lastClaudeId = ''
+let claudeBusy = false   // a request has gone to Claude and its spoken answer hasn't come back yet
 // The last message heard from the glasses, waiting for Claude's reply.
 let pendingHeard: { id: string; ts: number; text: string; image: boolean } | null = null
 let lastLogged: { row: number; at: number } | null = null
@@ -238,6 +240,7 @@ type WireOut =
   | { type: 'reply'; id: string; text: string; audio_url?: string }
   | { type: 'status'; status: string }
   | { type: 'thinking'; text: string }
+  | { type: 'step'; id: string; kind: string; title: string; detail?: string }
 
 const clients = new Set<ServerWebSocket<unknown>>()
 let seq = 0
@@ -430,7 +433,10 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
   try {
     switch (req.params.name) {
       case 'reply': {
-        const text = speakable(args.text as string)
+        const parts = splitThoughts(String(args.text ?? ''))
+        for (const t of parts.thoughts) broadcast({ type: 'step', id: lastClaudeId, kind: 'thinking', title: 'Thought', detail: t })
+        const text = speakable(parts.spoken)
+        claudeBusy = false
         brains.answered('claude', text)
         const sent = await sendReply(text, (args.files as string[] | undefined) ?? [], lastClaudeId, 'claude')
         return { content: [{ type: 'text', text: sent }] }
@@ -550,12 +556,16 @@ const brains = new Brains({
   sessionDir: process.env.VISIONCLAUDE_SESSION_DIR || process.cwd(),
   geminiKey,
   reply: (text, brain, id) => {
-    const spoken = speakable(text)
+    const parts = splitThoughts(text)
+    for (const t of parts.thoughts) broadcast({ type: 'step', id, kind: 'thinking', title: 'Thought', detail: t })
+    const spoken = speakable(parts.spoken)
     brains.answered(brain, spoken)
     void sendReply(spoken, [], id, brain)
   },
+  step: (id, step) => broadcast({ type: 'step', id, kind: step.kind, title: step.title, detail: step.detail }),
   log: s => log(s),
 })
+new ClaudeActivity(STATE_DIR, () => claudeBusy && !!lastClaudeId, step => broadcast({ type: 'step', id: lastClaudeId, kind: step.kind, title: step.title, detail: step.detail })).start()
 
 // Claude's model and effort are launch options (always-on/run-mac.sh reads this file), so a
 // change means restarting the session. Typing /model into it would change the Mac's default
@@ -612,6 +622,7 @@ function deliver(
     return
   }
   lastClaudeId = id
+  claudeBusy = true
   const listing = files.length
     ? `\n[Attached by the user, open them by path: ${files.map(f => `"${f.name}" at ${f.path}`).join('; ')}]`
     : ''
@@ -943,6 +954,13 @@ Bun.serve({
         return Response.json({ ok: true, file })
       } catch (e) { return Response.json({ error: e instanceof Error ? e.message : 'could not save' }, { status: 400 }) }
     }
+    // ── Earlier messages for the app's scroll-back (text of the shared conversation journal) ──
+    if (url.pathname === '/history' && req.method === 'GET') {
+      if (!checkAuth(req)) return unauthorized()
+      const before = Number(url.searchParams.get('before')) || Date.now()
+      const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit')) || 20))
+      return Response.json(brains.history(before, limit))
+    }
     if (url.pathname === '/daily' && req.method === 'POST') {
       if (!checkAuth(req)) return unauthorized()
       try {
@@ -963,7 +981,7 @@ Bun.serve({
           const section = (name: string) => saved.split(`## ${name}\n`)[1]?.split('\n## ')[0].split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).replace(/^\[ \] /, '')) ?? []
           const summary = saved.split(/^# .*$/m)[1]?.split('\n## ')[0].trim() ?? ''
           const title = saved.match(/^# (.*)$/m)?.[1] ?? 'Meeting notes'
-          appleNotes = await copyToAppleNotes(title, appleNotesBody({ title, summary, decisions: section('Decisions'), actionItems: section('Action items'), openQuestions: section('Open questions') }))
+          appleNotes = await copyToAppleNotes(title, appleNotesFolder(String(body.agent ?? '')), appleNotesBody({ title, summary, decisions: section('Decisions'), actionItems: section('Action items'), openQuestions: section('Open questions') }))
           log(appleNotes ? `📝 Apple Notes copy failed: ${appleNotes}` : '📝 copied to Apple Notes')
         }
         return Response.json({ ok: true, file, ...(body.appleNotes === true ? { appleNotes: appleNotes || 'ok' } : {}) })

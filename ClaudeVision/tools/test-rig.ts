@@ -81,7 +81,10 @@ server.stdout!.on('data', (chunk) => {
     const { content, meta } = msg.params
     const said = String(content).split('\n')[0]
     log('got ←', JSON.stringify(content), `(${meta.source})`)
-    if (String(content).includes('[Open microphone') && /tv|background/i.test(said)) {
+    if (/^think/i.test(said)) {
+      // Plays a model that reasons in <think> tags before the spoken answer.
+      setTimeout(() => reply('<think>The user wants the plan. I should check the notes first, then answer briefly.</think>Here is the plan for Friday: ship the dashboard.', meta.message_id), 900)
+    } else if (String(content).includes('[Open microphone') && /tv|background/i.test(said)) {
       // Plays a model that decides the speech was not meant for it.
       setTimeout(() => reply('(ignore)', meta.message_id), 600)
     } else if (String(content).includes('acknowledgement')) {

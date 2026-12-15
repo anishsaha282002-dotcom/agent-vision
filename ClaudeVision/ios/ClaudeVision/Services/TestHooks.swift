@@ -35,7 +35,7 @@ enum TestHooks {
     static func autoNotes(_ model: SessionViewModel) {
         let quick = env["VC_NOTE_QUICK"]
         let meeting = env["VC_MEETING"].map { $0.split(separator: "|").map(String.init) }
-        guard quick != nil || meeting != nil || env["VC_CALL"] != nil || env["VC_SAY"] != nil || env["VC_DIGEST"] != nil else { return }
+        guard quick != nil || meeting != nil || env["VC_CALL"] != nil || env["VC_SAY"] != nil || env["VC_DIGEST"] != nil || env["VC_HISTORY"] != nil else { return }
         Task { @MainActor in await model.testNotes(quick: quick, meeting: meeting) }
     }
 
@@ -48,6 +48,11 @@ enum TestHooks {
         Task { @MainActor in
             for _ in 0..<60 where !model.isConnected { try? await Task.sleep(for: .seconds(1)) }
             for line in lines {
+                if line == "@reply" {
+                    model.setReply(model.transcript.last(where: { $0.role == .assistant }))
+                    try? await Task.sleep(for: .seconds(4))
+                    continue
+                }
                 try? await Task.sleep(for: .seconds(3))
                 await model.sendText(line, openMic: env["VC_OPENMIC"] == "1")
                 for _ in 0..<30 where model.isProcessing { try? await Task.sleep(for: .seconds(1)) }

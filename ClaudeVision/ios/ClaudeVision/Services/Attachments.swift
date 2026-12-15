@@ -118,7 +118,7 @@ struct AttachmentTray: View {
                             withAnimation(.easeInOut(duration: 0.15)) { items.removeAll { $0.id == item.id } }
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 20))
+                                .scaledFont(20)
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(.white, Color.black.opacity(0.65))
                         }
@@ -144,12 +144,12 @@ struct AttachmentThumb: View {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 VStack(spacing: 4) {
-                    Image(systemName: "doc.fill").font(.system(size: size * 0.34)).foregroundStyle(.white.opacity(0.9))
-                    Text(item.name).font(.system(size: 9)).lineLimit(2).multilineTextAlignment(.center)
-                        .foregroundStyle(.white.opacity(0.8)).padding(.horizontal, 4)
+                    Image(systemName: "doc.fill").font(.system(size: size * 0.34)).foregroundStyle(Color.ink.opacity(0.9))
+                    Text(item.name).scaledFont(9).lineLimit(2).multilineTextAlignment(.center)
+                        .foregroundStyle(Color.ink.opacity(0.8)).padding(.horizontal, 4)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.white.opacity(0.12))
+                .background(Color.ink.opacity(0.12))
             }
         }
         .frame(width: size, height: size)
@@ -172,11 +172,11 @@ struct AttachmentStrip: View {
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 } else {
                     HStack(spacing: 8) {
-                        Image(systemName: "doc.fill").font(.system(size: 18)).foregroundStyle(.white.opacity(0.9))
-                        Text(item.name).font(.system(size: 15)).foregroundStyle(.white).lineLimit(1)
+                        Image(systemName: "doc.fill").scaledFont(18).foregroundStyle(Color.ink.opacity(0.9))
+                        Text(item.name).scaledFont(15).foregroundStyle(Color.ink).lineLimit(1)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .liquidGlass(RoundedRectangle(cornerRadius: 18, style: .continuous), tint: Color.white.opacity(0.12))
+                    .liquidGlass(RoundedRectangle(cornerRadius: 18, style: .continuous), tint: Color.ink.opacity(0.12))
                 }
             }
         }

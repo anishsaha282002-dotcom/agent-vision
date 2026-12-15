@@ -35,98 +35,43 @@ struct ContentView: View {
             cameraLayer
                 .ignoresSafeArea()
 
-            // -- Subtle bottom gradient (replaces heavy overlay) --
-            VStack {
-                Spacer()
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.6), .black.opacity(0.85)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: UIScreen.main.bounds.height * 0.55)
-            }
-            .ignoresSafeArea()
-
-            // -- Top gradient for status bar legibility --
-            VStack {
-                LinearGradient(
-                    colors: [.black.opacity(0.5), .clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 140)
-                Spacer()
-            }
-            .ignoresSafeArea()
-
-            // -- Content Layer --
-            VStack(spacing: 0) {
-                // -- Top Status Bar --
-                topBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-
-                if let offer = scheduler.offer {
-                    notesOfferBanner(offer)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                // -- Transcript: fills the screen between the header and the input --
-                if viewModel.transcript.isEmpty {
+            // -- Gradients that keep text readable over a live camera picture (not needed on the plain backdrop) --
+            if viewModel.activeFrameSource == .iPhone || viewModel.rayBanFrame != nil {
+                // -- Subtle bottom gradient (replaces heavy overlay) --
+                VStack {
                     Spacer()
-                } else {
-                    TranscriptView(messages: viewModel.transcript, assistantName: viewModel.speakerName)
-                        .frame(maxHeight: .infinity)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .transition(.opacity)
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.6), .black.opacity(0.85)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: UIScreen.main.bounds.height * 0.55)
                 }
+                .ignoresSafeArea()
 
-                // -- Live Transcription --
-                if !viewModel.currentTranscription.isEmpty {
-                    liveTranscriptionBanner
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                // -- Top gradient for status bar legibility --
+                VStack {
+                    LinearGradient(
+                        colors: [.black.opacity(0.5), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 140)
+                    Spacer()
                 }
-
-                // -- QR/Barcode Toast --
-                if let toastMessage = viewModel.codeToastMessage,
-                   let detectedCode = viewModel.codeToastDetectedCode {
-                    codeToastBanner(message: toastMessage, code: detectedCode)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 6)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                // -- Error Banner --
-                if let error = viewModel.errorMessage {
-                    errorBanner(error)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 6)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                // -- Attachments waiting to be sent --
-                if !pending.isEmpty {
-                    AttachmentTray(items: $pending)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-
-                // -- Text Input --
-                textInputBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-
-                // -- Bottom Controls (frosted glass) --
-                bottomControls
-                    .padding(.top, 6)
-                    .padding(.bottom, 6)
+                .ignoresSafeArea()
             }
+
+            // -- Content Layer: the messages fill the screen and scroll behind the glass cards --
+            threadWithBars
+
+            // -- Glow along the bottom edge, drawn over the blur: the mic is live and listening --
+            VStack {
+                Spacer()
+                ListeningGlow(intensity: (viewModel.state == .listening || meeting.isActive) ? 1 : (viewModel.state == .standby ? 0.4 : 0),
+                              level: { Self.micLevel(viewModel.speechManager) })
+            }
+            .ignoresSafeArea()
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems,
                       maxSelectionCount: AttachmentMaker.maxCount, matching: .images)
@@ -198,20 +143,133 @@ struct ContentView: View {
 
     private func notesOfferBanner(_ offer: MeetingScheduler.Offer) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "note.text").font(.system(size: 18)).foregroundStyle(Color.anthropicOrange)
+            Image(systemName: "note.text").scaledFont(18).foregroundStyle(Color.anthropicOrange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Take notes for \"\(offer.title)\"?").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
-                Text("Written on this iPhone. The audio isn't kept.").font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
+                Text("Take notes for \"\(offer.title)\"?").scaledFont(14, weight: .semibold).foregroundStyle(Color.ink).lineLimit(2)
+                Text("Written on this iPhone. The audio isn't kept.").scaledFont(11).foregroundStyle(Color.ink.opacity(0.65))
             }
             Spacer(minLength: 4)
             Button("Not now") { scheduler.dismiss() }
-                .font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
+                .scaledFont(13).foregroundStyle(Color.ink.opacity(0.7))
             Button("Start") { triggerHaptic(.medium); scheduler.accept(offer) }
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.anthropicOrange)
+                .scaledFont(13, weight: .semibold).foregroundStyle(Color.anthropicOrange)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .liquidGlass(RoundedRectangle(cornerRadius: 18, style: .continuous), tint: Color.anthropicOrange.opacity(0.18))
+    }
+
+    /// Microphone loudness for the glow. In the simulator (no real mic) a test setting can fake a voice.
+    private static func micLevel(_ speech: SpeechManager) -> Float {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["VC_FAKE_LEVEL"] == "1" {
+            let t = Date().timeIntervalSinceReferenceDate
+            return Float(max(0, sin(t * 3.1) * 0.5 + sin(t * 7.3) * 0.3 + 0.1)) * 0.14
+        }
+        #endif
+        return speech.currentLevel()
+    }
+
+    // MARK: - Layout: one continuous thread
+
+    /// The messages fill the screen. The controls float over the top and bottom, and the messages blur and fade
+    /// behind them. On iOS 26 the system draws that blur (it matches the background and follows the user's
+    /// Liquid Glass setting); older iOS gets a plain blur with no tint.
+    @ViewBuilder
+    private var threadWithBars: some View {
+        if #available(iOS 26.0, *) {
+            transcriptArea
+                .scrollEdgeEffectStyle(.soft, for: .all)
+                .safeAreaBar(edge: .top, spacing: 0) { topContent }
+                .safeAreaBar(edge: .bottom, spacing: 0) { bottomContent }
+        } else {
+            transcriptArea
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    topContent.background(alignment: .top) { edgeBlur(top: true).padding(.bottom, -26).ignoresSafeArea(edges: .top) }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    bottomContent.background(alignment: .bottom) { edgeBlur(top: false).padding(.top, -26).ignoresSafeArea(edges: .bottom) }
+                }
+        }
+    }
+
+    /// The conversation, edge to edge. The cards above and below are safe-area insets, so the messages
+    /// scroll underneath them and show through the glass.
+    @ViewBuilder
+    private var transcriptArea: some View {
+        TranscriptView(messages: viewModel.transcript, assistantName: viewModel.speakerName,
+                       canLoadEarlier: viewModel.hasMoreHistory && viewModel.isConnected,
+                       isLoadingEarlier: viewModel.isLoadingHistory,
+                       onLoadEarlier: { Task { await viewModel.loadEarlierMessages() } },
+                       status: threadStatus,
+                       onReply: { triggerHaptic(.medium); viewModel.setReply($0) })
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// What the agent is doing, as a bubble at the end of the thread. Waiting for the wake word shows nothing.
+    private var threadStatus: ThreadStatus? {
+        if meeting.isActive || meeting.isSaving { return nil }   // the red Notes chip says it
+        switch viewModel.state {
+        case .listening: return ThreadStatus(kind: .listening, text: viewModel.currentTranscription)
+        case .thinking: return ThreadStatus(kind: .thinking, text: viewModel.currentStepTitle ?? "")
+        case .speaking: return ThreadStatus(kind: .speaking)
+        default: return nil
+        }
+    }
+
+    /// Fallback for iOS before 26: a blur of what is behind, strongest at the screen edge and fading to nothing, no tint.
+    private func edgeBlur(top: Bool) -> some View {
+        Rectangle().fill(.ultraThinMaterial)
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
+                                 startPoint: top ? .top : .bottom, endPoint: top ? .bottom : .top))
+            .allowsHitTesting(false)
+    }
+
+    /// Status, glasses and settings, floating on the background.
+    private var topContent: some View {
+        VStack(spacing: 8) {
+            topBar
+            if let offer = scheduler.offer {
+                notesOfferBanner(offer)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 28)
+    }
+
+    /// Live text, banners, attachments, the message field and the mic, floating on the background.
+    private var bottomContent: some View {
+        VStack(spacing: 0) {
+            if let toastMessage = viewModel.codeToastMessage, let detectedCode = viewModel.codeToastDetectedCode {
+                codeToastBanner(message: toastMessage, code: detectedCode)
+                    .padding(.bottom, 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let error = viewModel.errorMessage {
+                errorBanner(error)
+                    .padding(.bottom, 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let target = viewModel.replyTarget {
+                ReplyChip(message: target, speaker: viewModel.speakerName) { viewModel.setReply(nil) }
+                    .padding(.bottom, 4)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            if !pending.isEmpty {
+                AttachmentTray(items: $pending)
+                    .padding(.bottom, 4)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            textInputBar
+            bottomControls
+                .padding(.top, 2)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 2)
     }
 
     // MARK: - Camera Layer
@@ -287,8 +345,8 @@ struct ContentView: View {
             showSettings = true
         } label: {
             Image(systemName: "gearshape.fill")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white.opacity(0.85))
+                .scaledFont(15, weight: .medium)
+                .foregroundStyle(Color.ink.opacity(0.85))
                 .frame(width: 40, height: 40)
                 .liquidGlass(Circle(), interactive: true)
         }
@@ -349,8 +407,8 @@ struct ContentView: View {
                 .liquidGlass(Circle(), tint: Color.black.opacity(0.25))
 
             Text(viewModel.speakerName)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.white)
+                .scaledFont(17, weight: .semibold)
+                .foregroundStyle(Color.ink)
 
             Spacer()
         }
@@ -376,8 +434,8 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(statusDetailLines, id: \.self) { line in
                 Text(line)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .scaledFont(13)
+                    .foregroundStyle(Color.ink.opacity(0.85))
             }
         }
         .padding(.horizontal, 14)
@@ -402,8 +460,8 @@ struct ContentView: View {
                     .shadow(color: viewModel.isConnected ? .green.opacity(0.5) : .red.opacity(0.5), radius: 4)
 
                 Image(systemName: viewModel.connectionMode == .channel ? "bolt.fill" : "globe")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(viewModel.isConnected ? .white : .white.opacity(0.5))
+                    .scaledFont(11, weight: .medium)
+                    .foregroundStyle(viewModel.isConnected ? .white : Color.ink.opacity(0.5))
 
                 AdventurerGlassesIcon(color: frameSourceColor)
                     .frame(width: 24, height: 10)
@@ -411,9 +469,9 @@ struct ContentView: View {
                 if let level = viewModel.glassesBattery {
                     HStack(spacing: 3) {
                         Image(systemName: batteryIcon(level: level, charging: viewModel.glassesCharging))
-                            .font(.system(size: 11, weight: .medium))
+                            .scaledFont(11, weight: .medium)
                         Text("\(level)%")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                            .scaledFont(11, weight: .semibold, design: .rounded, digits: true)
                     }
                     .foregroundStyle(level <= 20 && !viewModel.glassesCharging ? .red : .white)
                 }
@@ -426,23 +484,6 @@ struct ContentView: View {
             .accessibilityLabel("Connection status")
             .accessibilityHint("Shows details")
 
-            // State pill (hidden while just waiting for the wake word)
-            if viewModel.state != .standby {
-            HStack(spacing: 5) {
-                stateIcon
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(stateColor)
-                Text(viewModel.state.rawValue)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .liquidGlassCapsule(tint: stateColor.opacity(0.22))
-            }
-
             if meeting.isActive || meeting.isSaving {
                 Button {
                     triggerHaptic(.medium)
@@ -450,19 +491,19 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 6) {
                         if meeting.isSaving {
-                            ProgressView().scaleEffect(0.7).tint(.white)
-                            Text("Writing notes").font(.system(size: 12, weight: .semibold, design: .rounded))
+                            ProgressView().scaleEffect(0.7).tint(Color.ink)
+                            Text("Writing notes").scaledFont(12, weight: .semibold, design: .rounded)
                         } else {
                             Circle().fill(.red).frame(width: 8, height: 8)
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 let secs = Int(context.date.timeIntervalSince(meeting.startedAt ?? context.date))
                                 Text("Notes \(secs / 60):\(String(format: "%02d", secs % 60))")
-                                    .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .scaledFont(12, weight: .semibold, design: .rounded, digits: true)
                             }
-                            Image(systemName: "stop.fill").font(.system(size: 9))
+                            Image(systemName: "stop.fill").scaledFont(9)
                         }
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.ink)
                     .fixedSize()
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -470,12 +511,6 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(meeting.isActive ? "Stop meeting notes" : "Writing notes")
-            }
-
-            if viewModel.isProcessing {
-                ProgressView()
-                    .tint(.anthropicOrange)
-                    .scaleEffect(0.8)
             }
 
             Spacer()
@@ -487,13 +522,13 @@ struct ContentView: View {
     private var liveTranscriptionBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "waveform")
-                .font(.system(size: 13, weight: .medium))
+                .scaledFont(13, weight: .medium)
                 .foregroundColor(Color.anthropicOrange)
                 .symbolEffect(.variableColor.iterative, isActive: true)
 
             Text(viewModel.currentTranscription)
                 .font(.subheadline)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.ink)
                 .lineLimit(2)
         }
         .padding(.horizontal, 16)
@@ -507,16 +542,16 @@ struct ContentView: View {
     private func codeToastBanner(message: String, code: DetectedCode) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "qrcode")
-                .font(.system(size: 16, weight: .medium))
+                .scaledFont(16, weight: .medium)
                 .foregroundStyle(.green)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(code.type.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .scaledFont(10, weight: .bold, design: .monospaced)
                     .foregroundStyle(.green.opacity(0.8))
                 Text(code.value)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white)
+                    .scaledFont(13, weight: .medium)
+                    .foregroundStyle(Color.ink)
                     .lineLimit(2)
             }
 
@@ -528,10 +563,10 @@ struct ContentView: View {
                 viewModel.copyCodeToClipboard(code)
             } label: {
                 Image(systemName: "doc.on.doc")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .scaledFont(13, weight: .medium)
+                    .foregroundStyle(Color.ink.opacity(0.7))
                     .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.15), in: Circle())
+                    .background(Color.ink.opacity(0.15), in: Circle())
             }
 
             // Send to Claude button
@@ -540,7 +575,7 @@ struct ContentView: View {
                 viewModel.sendCodeToChat(code)
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 24))
+                    .scaledFont(24)
                     .foregroundColor(.green)
             }
         }
@@ -554,12 +589,12 @@ struct ContentView: View {
     private func errorBanner(_ error: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(.white)
+                .scaledFont(13)
+                .foregroundStyle(Color.ink)
 
             Text(error)
                 .font(.caption)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.ink)
                 .lineLimit(2)
 
             Spacer()
@@ -568,10 +603,10 @@ struct ContentView: View {
                 viewModel.errorMessage = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .scaledFont(10, weight: .bold)
+                    .foregroundStyle(Color.ink.opacity(0.7))
                     .frame(width: 22, height: 22)
-                    .background(.white.opacity(0.2), in: Circle())
+                    .background(Color.ink.opacity(0.2), in: Circle())
             }
         }
         .padding(.horizontal, 14)
@@ -605,8 +640,8 @@ struct ContentView: View {
             assistantMenuItems
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white)
+                .scaledFont(18, weight: .semibold)
+                .foregroundStyle(Color.ink)
                 .frame(width: 38, height: 38)
                 .liquidGlass(Circle(), interactive: true)
         }
@@ -617,10 +652,10 @@ struct ContentView: View {
         // iMessage field: 17 pt text, 38 pt tall, send button inset 4 pt inside the right end.
         HStack(alignment: .bottom, spacing: 8) {
             TextField("Message...", text: $textInput, axis: .vertical)
-                .font(.system(size: 17))
+                .scaledFont(17)
                 .lineLimit(1...5)
                 .textFieldStyle(.plain)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.ink)
                 .tint(.anthropicOrange)
                 .onSubmit { sendTextInput() }
                 .padding(.vertical, 8)
@@ -628,7 +663,7 @@ struct ContentView: View {
             if canSend {
                 Button(action: sendTextInput) {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 30))
+                        .scaledFont(30)
                         .foregroundColor(Color.anthropicOrange)
                         .symbolRenderingMode(.hierarchical)
                 }
@@ -685,7 +720,7 @@ struct ContentView: View {
                             .scaleEffect(1.1)
                     } else {
                         Image(systemName: micButtonIcon)
-                            .font(.system(size: 22, weight: .semibold))
+                            .scaledFont(22, weight: .semibold)
                             .foregroundStyle(.white)
                             .contentTransition(.symbolEffect(.replace))
                     }
@@ -770,7 +805,7 @@ struct ContentView: View {
         case .connected: return .green
         case .connecting: return .yellow
         case .error: return .red
-        default: return .white.opacity(0.5)
+        default: return Color.ink.opacity(0.5)
         }
     }
 

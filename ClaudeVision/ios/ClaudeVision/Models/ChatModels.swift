@@ -61,17 +61,27 @@ struct TranscriptMessage: Identifiable {
     var speaker: String?
     /// Pictures and files sent with this message.
     var attachments: [ChatAttachment] = []
+    /// What the assistant did before answering (an .activity row between bubbles).
+    var steps: [ActivityStep] = []
+    /// Seconds it took, for an .activity row.
+    var duration: TimeInterval?
+    /// The earlier message this one replies to.
+    var quote: MessageQuote?
 
     enum Role {
         case user
         case assistant
+        case activity
     }
 
-    init(role: Role, text: String, toolCalls: [ToolCallResult] = [], attachments: [ChatAttachment] = []) {
+    init(role: Role, text: String, toolCalls: [ToolCallResult] = [], attachments: [ChatAttachment] = [], timestamp: Date = Date(), steps: [ActivityStep] = [], duration: TimeInterval? = nil, quote: MessageQuote? = nil) {
         self.attachments = attachments
+        self.steps = steps
+        self.duration = duration
+        self.quote = quote
         self.role = role
         self.text = text
-        self.timestamp = Date()
+        self.timestamp = timestamp
         self.toolCalls = toolCalls
     }
 }

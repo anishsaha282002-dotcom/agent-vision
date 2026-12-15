@@ -7,7 +7,7 @@ import EventKit
 final class AppleSync {
     static let shared = AppleSync()
     private let store = EKEventStore()
-    private let listName = "Agent Vision"
+    private func listName(_ agent: String) -> String { "Vision Agent - \(agent.isEmpty ? "Claude" : agent)" }
 
     // MARK: Access
 
@@ -23,19 +23,20 @@ final class AppleSync {
 
     // MARK: Reminders
 
-    /// The "Agent Vision" list, created in the default Reminders account on first use.
-    private func agentList() -> EKCalendar? {
-        if let existing = store.calendars(for: .reminder).first(where: { $0.title == listName }) { return existing }
+    /// The "Vision Agent - Claude" list (named after the assistant), created in the default Reminders account on first use.
+    private func agentList(_ agent: String) -> EKCalendar? {
+        let name = listName(agent)
+        if let existing = store.calendars(for: .reminder).first(where: { $0.title == name }) { return existing }
         let list = EKCalendar(for: .reminder, eventStore: store)
-        list.title = listName
+        list.title = name
         guard let source = store.defaultCalendarForNewReminders()?.source ?? store.sources.first(where: { $0.sourceType == .calDAV }) else { return nil }
         list.source = source
         do { try store.saveCalendar(list, commit: true); return list } catch { print("[Apple] Could not create the Reminders list: \(error.localizedDescription)"); return nil }
     }
 
-    /// Action items from a meeting, in the "Agent Vision" list, each noting which meeting it came from.
-    func addActionItems(_ items: [String], from meeting: String) async -> Int {
-        guard await remindersAccess(), let list = agentList() else { return 0 }
+    /// Action items from a meeting, in the assistant's list, each noting which meeting it came from.
+    func addActionItems(_ items: [String], from meeting: String, agent: String) async -> Int {
+        guard await remindersAccess(), let list = agentList(agent) else { return 0 }
         var added = 0
         for item in items.prefix(15) {
             let r = EKReminder(eventStore: store)
@@ -50,7 +51,7 @@ final class AppleSync {
 
     /// "Remind me to ...": in your default Reminders list, so it shows up where you already look.
     func addReminder(title: String, due: Date?, hasTime: Bool) async -> Bool {
-        guard await remindersAccess(), let list = store.defaultCalendarForNewReminders() ?? agentList() else { return false }
+        guard await remindersAccess(), let list = store.defaultCalendarForNewReminders() ?? agentList("Claude") else { return false }
         let r = EKReminder(eventStore: store)
         r.title = title
         r.calendar = list

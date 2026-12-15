@@ -593,11 +593,12 @@ class SpeechManager: NSObject, ObservableObject {
     // Voice activity from loudness, guarded by a lock (the audio thread writes, the main thread reads).
     private nonisolated let voiceLock = NSLock()
     private nonisolated(unsafe) var voice = VoiceActivity()
+    private nonisolated(unsafe) var latestLevel: Float = 0
 
     private nonisolated func voiceCheck(_ buffer: AVAudioPCMBuffer) {
         let level = Self.rms(buffer)
         let now = ProcessInfo.processInfo.systemUptime
-        voiceLock.lock(); voice.feed(rms: level, now: now); voiceLock.unlock()
+        voiceLock.lock(); voice.feed(rms: level, now: now); latestLevel = level; voiceLock.unlock()
     }
 
     /// How loud the current speech was (average of the voiced buffers), or nil if there was too little.
@@ -605,6 +606,12 @@ class SpeechManager: NSObject, ObservableObject {
         voiceLock.lock(); defer { voiceLock.unlock() }
         return voice.utteranceLevel
     }
+    /// The loudness of the latest microphone buffer (0...1), for the glow that shows the app is listening.
+    nonisolated func currentLevel() -> Float {
+        voiceLock.lock(); defer { voiceLock.unlock() }
+        return latestLevel
+    }
+
     /// How loud the room is when nobody is speaking (0...1 loudness).
     func roomNoise() -> Float {
         voiceLock.lock(); defer { voiceLock.unlock() }

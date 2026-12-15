@@ -22,10 +22,19 @@ This is a fixed and updated version of [VisionClaude](https://github.com/mrdulas
 This is a fork of [nathanbolda/visionclaude-glasses](https://github.com/nathanbolda/visionclaude-glasses). On top of it:
 
 **Look and feel**
-- **Liquid Glass UI** (Apple's iOS 26 glass, frosted material on older iOS): tinted glass chat bubbles, header, status pills, message box and mic button.
-- Chat-style screen: the conversation fills the display, with a glasses avatar in the header. Replies are labelled with your wake word.
+- **One continuous thread** (iOS 26 Liquid Glass, a plain blur below 26): messages scroll edge to edge under floating controls with a soft system blur and barely any tint. Controls are glass; chat bubbles are solid like iMessage (orange for you, grey for the assistant). Follows the system light and dark setting.
+- **Status as animated text** between the bubbles (Thinking, Responding, Listening), and a Siri-style colour glow along the bottom edge that follows your voice while the mic is live. Text follows your iPhone's text size setting.
+- **What the assistant did** (tools it used, notes to itself, reasoning) is folded into one line between bubbles; tap to open. Only spoken text is a bubble.
+- **Reply to a message**: long-press a bubble, then Reply. The next message quotes it, like iMessage.
+- **Scroll back** through earlier conversations: 20 more messages each time you reach the top.
+- **Attachments**: the + button takes photos, the camera or any file (up to 10, 25 MB each).
 - **Apple voice pickers** (main and backup voice, with preview). Uses a Premium voice for free if you've downloaded one.
-- **Choose who speaks** with Settings → Voice & Speech → TTS Provider: iPhone, ElevenLabs or Home Assistant. The ElevenLabs key section shows only when ElevenLabs is selected, and the iPhone voice is the fallback.
+- **Choose who speaks** with Settings → Voice & Speech → TTS Provider: iPhone, ElevenLabs or Home Assistant.
+- **Your agent's name and wake word** are settings (Settings → Voice & Speech), so anyone can use their own.
+
+**Background voices** (Settings → Background Voices): ignore speech quieter than yours, let the assistant stay silent when speech wasn't for it, Voice Isolation, and learning that tunes these (or set them by hand).
+
+**Notes and Apple apps** (Settings → Notes): quick notes, live meeting notes with no audio kept, calendar prompts, a spoken note after a work call, voice reminders and calendar events, a Daily note in your vault. See [Notes](#notes).
 
 **Reliability and background use**
 - Starts the glasses connection at launch, keeps retrying, logs what the glasses report, and can force a fresh registration with Meta AI.
@@ -49,7 +58,7 @@ These are experiments: most have not been proven on real glasses yet. What each 
 
 ## Providers
 
-Switch who answers, and how hard it thinks, from the button at the top right of the chat.
+Switch who answers, and how hard it thinks, from the + menu next to the message field.
 
 | Provider | How it connects | Fast | Balanced | Deep |
 |---|---|---|---|---|
@@ -264,7 +273,8 @@ The session runs Claude Sonnet for speed (`--model sonnet` in `run.sh`). It uses
 | Falling chime | It stopped listening; nothing was sent. |
 
 - In **Always** listen mode it sends everything you say after a pause of about two seconds (adjustable), no wake word.
-- After a reply you have 25 seconds to follow up without the wake word or a button.
+- After a reply you have a follow-up window (25 seconds, learned between 8 and 40) to answer without the wake word or a button.
+- Tap the status pill (top left) for connection details. Long-press a message to reply to it.
 - Saying "this", "look", "see" or "that lamp" turns the camera on by itself, as you say it.
 - You can lock the phone and put it in your pocket.
 - **Tap the phone screen** to interrupt a reply.
@@ -317,7 +327,7 @@ setup.sh          one-time setup
 start.sh          starts Claude Code with the VisionClaude channel
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for details.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for details, and [docs/PORTING.md](docs/PORTING.md) if you want to port the app to another OS.
 
 ## Security notes
 

@@ -7,6 +7,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSy
 import { homedir } from 'os'
 import { join } from 'path'
 import type { Access } from './context'
+import { redact } from '../notes'
+import type { Step } from '../activity'
 
 /** `models` in order of preference; the first one this account offers is used, else Codex's default. */
 export type CodexModel = { models: string[]; effort: string }
@@ -21,6 +23,7 @@ export class Codex {
   private pending = new Map<number, Pending>()
   private nextId = 0
   private threadId = ''
+  private onStep: (s: Step) => void = () => {}
   private turn: { done: (text: string) => void; fail: (e: Error) => void; text: string } | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private configured = ''
@@ -111,6 +114,11 @@ export class Codex {
       const p = this.pending.get(msg.id); this.pending.delete(msg.id)
       if (msg.error) p?.reject(new Error(msg.error.message ?? 'Codex error'))
       else p?.resolve(msg.result)
+    } else if (msg.method === 'item/completed' && msg.params?.item?.type === 'reasoning') {
+      const text = [...(msg.params.item.summary ?? []), ...(msg.params.item.content ?? [])].filter((x: any) => typeof x === 'string').join(' ').replace(/\s+/g, ' ').trim()
+      if (text) this.onStep({ kind: 'thinking', title: 'Thought', detail: redact(text).slice(0, 600) })
+    } else if (msg.method === 'item/completed' && msg.params?.item?.type === 'commandExecution') {
+      this.onStep({ kind: 'tool', title: 'Looking something up', detail: redact(String(msg.params.item.command ?? '').replace(/\/[^\s"']*\/([^\s"'\/]+)/g, '$1').replace(/^\/bin\/\w+ -lc /, '')).slice(0, 160) })
     } else if (msg.method === 'item/completed' && msg.params?.item?.type === 'agentMessage') {
       if (this.turn) this.turn.text = msg.params.item.text       // the last one is the answer
     } else if (msg.method === 'turn/completed') {
@@ -144,14 +152,14 @@ export class Codex {
     await this.call('thread/name/set', { threadId: this.threadId, name: CODEX_THREAD_NAME }).catch(() => {})
   }
 
-  ask(req: { text: string; images?: string[]; choice: CodexModel; instructions: string; access: Access }): Promise<string> {
+  ask(req: { text: string; onStep?: (s: Step) => void; images?: string[]; choice: CodexModel; instructions: string; access: Access }): Promise<string> {
     const run = () => this.runTurn(req)
     const next = this.queue.then(run, run)
     this.queue = next.catch(() => {})
     return next
   }
 
-  private async runTurn(req: { text: string; images?: string[]; choice: CodexModel; instructions: string; access: Access }): Promise<string> {
+  private async runTurn(req: { text: string; onStep?: (s: Step) => void; images?: string[]; choice: CodexModel; instructions: string; access: Access }): Promise<string> {
     const cwd = join(this.dir, 'codex-cwd')
     const rules = JSON.stringify(req.access)
     if (this.proc && rules !== this.configured) { this.proc.kill(); this.proc = null; this.threadId = '' }
@@ -165,6 +173,7 @@ export class Codex {
       this.offered = (list?.data ?? []).map((m: any) => m.model)
     }
     if (!this.threadId) await this.openThread(cwd, req.instructions)
+    this.onStep = req.onStep ?? (() => {})
     const answer = new Promise<string>((done, fail) => { this.turn = { done, fail, text: '' } })
     const timer = setTimeout(() => {
       this.log('codex: no answer in 90 s, restarting it')

@@ -3,6 +3,7 @@
 // lookups that obey the same read rules as the glasses session.
 import { readFileSync } from 'fs'
 import type { Inline } from './attachments'
+import type { Step } from '../activity'
 import { readAllowed, searchNotes, type Access } from './context'
 
 const TOOLS = [{ functionDeclarations: [
@@ -23,7 +24,7 @@ export class Gemini {
 
   get fresh(): boolean { return this.history.length === 0 }
 
-  async ask(req: { text: string; inline?: Inline[]; model: string; instructions: string; access: Access }): Promise<string> {
+  async ask(req: { text: string; onStep?: (s: Step) => void; inline?: Inline[]; model: string; instructions: string; access: Access }): Promise<string> {
     const parts: any[] = [{ text: req.text }]
     for (const i of req.inline ?? []) parts.push({ inlineData: i })
     const contents = [...this.history, { role: 'user', parts }]
@@ -47,6 +48,7 @@ export class Gemini {
         this.history = [...this.history, { role: 'user', parts: [{ text: req.text }] }, { role: 'model', parts: [{ text: answer }] }].slice(-20)
         return answer
       }
+      for (const p of calls) req.onStep?.({ kind: 'tool', title: p.functionCall.name === 'search_notes' ? 'Searching notes' : 'Reading a note', detail: String(JSON.stringify(p.functionCall.args ?? {})).slice(0, 160) })
       contents.push({ role: 'user', parts: calls.map((p: any) => {
         let result: string
         try {
