@@ -37,6 +37,7 @@ glasses ──BT/Wi-Fi──▶ phone app ──WebSocket + HTTP──▶ channe
 | `Services/BackgroundKeeper.swift` | Stay alive with the screen locked | Android: a foreground service with a microphone type and a persistent notification. |
 | `Services/RayBanManager.swift` | Meta glasses session, camera on demand, button events | Meta's Wearables toolkit; Android has its own DAT SDK. |
 | `Services/Attachments.swift` | Photos, camera, files -> multipart upload | Any file picker. |
+| `Services/AgentIntents.swift` | Siri and Shortcuts: Ask, Take a note, Open and listen, Start meeting notes (App Intents + App Shortcuts) | Android: App Actions / Assistant routines or a Tasker-style intent calling the same endpoints (`/ask`, `/note`). |
 | `Views/*` | Chat UI | See section 7. |
 
 ### Apple API to Android (and general) equivalents
@@ -95,6 +96,9 @@ A WebSocket ping every 25 s with a 10 s deadline; no pong means the socket is de
 | `POST /note` | `{text}` | `{ok, file}` | one line appended to `Inbox/<date>.md` |
 | `POST /meeting` | `{title, summary, decisions[], actionItems[], openQuestions[], attendees[], minutes, startedAt, source, transcript?, appleNotes?, agent?}` | `{ok, file, appleNotes?}` | `Meetings/<date> <time> <title>.md`; optional copy into Apple Notes (macOS only) |
 | `POST /daily` | `{day: YYYY-MM-DD, agenda[{title,start,end,location}], done[], due[]}` | `{ok, file}` | `Daily/<day>.md`; replaces only the block between `<!-- agent-vision:day -->` markers |
+| `GET /memory/status` | | `{initialized, dir, files, schedule, lastRun, assistants}` | memory bank state |
+| `POST /memory/init` | `{dir?, grantAssistants?}` | `{dir, created[], granted}` | copies `memory-template/` into the notes folder (never overwrites); `grantAssistants` adds the index and shared note to `brains.json`, `Read(<dir>/**)` and (if none exists) `Edit(<dir>/Shared Memory.md)` to the session's `settings.local.json`, and a marked memory block to the session `CLAUDE.md` |
+| `POST /memory/schedule` | `{enabled}` | `{enabled, message}` | macOS: writes and loads `~/Library/LaunchAgents/com.visionclaude.memory-maintain.plist` (03:30) that runs `tools/memory-maintain.ts`; never deletes notes |
 | `GET /files/<name>` | signed URL | audio | TTS audio |
 | `GET /activity`, `POST /config/tts` | | | dashboard |
 
@@ -171,13 +175,19 @@ Learned (not part of the config): `ListeningProfile` (your loudness per micropho
 - Scroll-back loads 20 earlier messages from `/history` when the top is reached (a "Show earlier messages" button in a
   fresh conversation). A cut-off 3 s before the oldest message on screen avoids duplicates.
 
+**Siri and Shortcuts.** The intents run without opening the app: `IntentChannel` loads the saved settings, picks the home or
+away host the same way the app does, and calls `POST /ask` (reply spoken by Siri) or `POST /note` (queued on the phone and sent
+later if the Mac is unreachable). "Open and listen" and "Start meeting notes" open the app and leave a pending action
+(`IntentLaunch`) that runs once the Mac is connected. The phrase must contain the app's name; `INAlternativeAppNames`
+(`VC_SIRI_ALIAS` in `Local.xcconfig`) adds the assistant's name as a second name Siri recognises.
+
 ## 6. Testing without hardware
 
 `ClaudeVision/tools/test-rig.ts` runs the real server on port 18795 with a temporary home and plays the assistant:
 scripted replies, `(ignore)` for background-style speech, `<think>` blocks for lines starting with "think", real ChatGPT
 when selected (`RIG_HOME=$HOME/.vc-rig`). The iOS app has simulator-only hooks (`Services/TestHooks.swift`, environment
 variables `VC_HOST`, `VC_PORT`, `VC_TOKEN_FILE`, `VC_SEND`, `VC_OPENMIC`, `VC_NOTE_QUICK`, `VC_MEETING`, `VC_CALL`, `VC_SAY`,
-`VC_DIGEST`, `VC_HISTORY`, `VC_FAKE_LEVEL`) so flows can be driven without a microphone. Pure logic is unit-tested by
+`VC_DIGEST`, `VC_HISTORY`, `VC_FAKE_LEVEL`, `VC_INTENT_ASK`, `VC_INTENT_NOTE`, `VC_INTENT_ACTION`) so flows can be driven without a microphone. Pure logic is unit-tested by
 compiling the single Swift file with a tiny `main.swift` (see the commit history for the harnesses) and, on the server, with
 small `bun` scripts.
 

@@ -22,6 +22,7 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { Notes } from './notes'
+import { MemoryBank } from './memory'
 import { ClaudeActivity, splitThoughts, type Step } from './activity'
 import { appleNotesBody, appleNotesFolder, copyToAppleNotes } from './applenotes'
 import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsSync, readdirSync, unlinkSync, chmodSync, realpathSync, appendFileSync, renameSync } from 'fs'
@@ -52,6 +53,7 @@ let lastImageAt = 0
 // save_capture exists when either target is set. Photos go to CAPTURE_PHOTO_DIR.
 const CAPTURE_INBOX_DIR = process.env.VISIONCLAUDE_CAPTURE_INBOX_DIR || ''   // one note per capture
 const notes = new Notes(STATE_DIR, process.env.VISIONCLAUDE_NOTES_DIR || CAPTURE_INBOX_DIR)
+const memoryBank = new MemoryBank({ stateDir: STATE_DIR, sessionDir: process.env.VISIONCLAUDE_SESSION_DIR || process.cwd(), templateDir: join(import.meta.dir, '..', 'memory-template'), notes, script: join(import.meta.dir, '..', 'tools', 'memory-maintain.ts') })
 const CAPTURE_IDEAS_FILE = process.env.VISIONCLAUDE_CAPTURE_IDEAS_FILE || '' // content ideas, one bullet each
 const CAPTURE_PHOTO_DIR = process.env.VISIONCLAUDE_CAPTURE_PHOTO_DIR || CAPTURE_INBOX_DIR
 const LOCAL_TZ = process.env.VISIONCLAUDE_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -933,6 +935,25 @@ Bun.serve({
     }
 
     // ── Notes from the phone: quick notes and finished meeting notes (text only) ──
+    if (url.pathname === '/memory/status' && req.method === 'GET') {
+      if (!checkAuth(req)) return unauthorized()
+      return Response.json(memoryBank.status())
+    }
+    if (url.pathname === '/memory/init' && req.method === 'POST') {
+      if (!checkAuth(req)) return unauthorized()
+      const body = await req.json().catch(() => ({})) as { dir?: string; grantAssistants?: boolean }
+      const r = memoryBank.init(body.dir, body.grantAssistants === true)
+      if ('error' in r) return Response.json(r, { status: 400 })
+      log(`🧠 memory bank ready (${r.created.length} new file(s)${r.granted ? ', assistants allowed' : ''})`)
+      return Response.json(r)
+    }
+    if (url.pathname === '/memory/schedule' && req.method === 'POST') {
+      if (!checkAuth(req)) return unauthorized()
+      const body = await req.json().catch(() => ({})) as { enabled?: boolean }
+      const r = memoryBank.schedule(body.enabled === true)
+      log(`🧠 nightly memory cleanup ${r.enabled ? 'on' : 'off'}`)
+      return Response.json(r)
+    }
     if (url.pathname === '/notes' && req.method === 'GET') {
       if (!checkAuth(req)) return unauthorized()
       return Response.json({ dir: notes.dir })

@@ -446,6 +446,20 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         return try? JSONDecoder().decode(HistoryPage.self, from: data)
     }
 
+    /// A JSON call to the channel server that returns the status code and the decoded body (memory bank calls).
+    func call(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 20) async -> (Int, [String: Any]) {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent(path))
+        request.httpMethod = method
+        request.timeoutInterval = timeout
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return (0, ["error": "Can't reach your Mac."]) }
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
+    }
+
     /// The folder notes are saved to on the Mac, or nil if it can't be read.
     func notesFolder() async -> String? {
         var request = URLRequest(url: config.baseURL.appendingPathComponent("notes"))

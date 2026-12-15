@@ -68,6 +68,7 @@ Meta's SDK uses Wi-Fi for camera streaming only when the app has the Hotspot Con
 | `/ask` | token | quiet request/answer for Siri Shortcuts |
 | `/note`, `/meeting`, `/daily`, `/notes`, `/notes/config` | token | notes, meeting notes, the daily vault note, the notes folder |
 | `/log` | token | requests the phone answered itself |
+| `/memory/status`, `/memory/init`, `/memory/schedule` | token | memory bank: starter notes, assistant access, nightly cleanup |
 | `/send-sms` | token + loopback + `VISIONCLAUDE_ENABLE_IMESSAGE=1` | dashboard iMessage sender, off by default |
 
 ## Assistants and shared memory (`channel/brains/`)
@@ -85,6 +86,14 @@ Distant-voice filter (speech quieter than your usual level is not sent, learned 
 ## Notes (`Services/NoteCommands.swift`, `MeetingNotes.swift`, `MeetingScheduler.swift`, `CallWatcher.swift`, `AppleSync.swift`; server `notes.ts`, `applenotes.ts`)
 
 Quick notes, live meeting notes (on-device transcription, text only, summary by the on-device model), calendar prompts and opt-in auto-start, a spoken note after a work call, voice reminders and calendar events through EventKit, action items to a "Vision Agent - <assistant>" Reminders list, a Daily note in the vault, and an optional copy into an iCloud Notes folder named "Vision Agent - <assistant>". The server writes plain Markdown (`Inbox/`, `Meetings/`, `Daily/`) into a folder you choose; it works as an Obsidian vault and needs no Obsidian.
+
+## Memory bank (`channel/memory.ts`, `memory-template/`, `tools/memory-maintain.ts`)
+
+Settings → Memory Bank asks the Mac to copy a starter set of Markdown notes (`MEMORY.md` index, `Shared Memory.md`, `People/`, `Projects/`, `Reference/`) into the notes folder without overwriting anything, and optionally lets the assistants use it (index and shared note loaded for ChatGPT/Gemini, read rule for Claude, one editable note, a marked memory block in the session `CLAUDE.md`). An optional launchd job runs `memory-maintain.ts` at 03:30: old days and quick notes move into `Archive/`, repeated lines leave `Shared Memory.md` for an archive file, and the Recent links in `MEMORY.md` are refreshed. Nothing is deleted.
+
+## Siri and Shortcuts (`Services/AgentIntents.swift`)
+
+App Intents and App Shortcuts: Ask, Take a note, Open and listen, Start meeting notes. Ask and Take a note run without opening the app and call `/ask` and `/note` through `IntentChannel`; the other two open the app and queue an action for when it is connected.
 
 ## Screen layout (`Views/ContentView.swift`, `TranscriptView.swift`, `ListeningGlow.swift`)
 

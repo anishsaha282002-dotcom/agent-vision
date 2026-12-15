@@ -8,6 +8,9 @@ PRODUCT_BUNDLE_IDENTIFIER = com.example.visionclaude
 // YES = Wi-Fi video (higher quality). Needs a paid Apple Developer Program team,
 //       because Apple only grants the Hotspot + Wi-Fi Info capabilities to paid teams.
 VC_WIFI_STREAMING = NO
+
+// A second name Siri recognises for the app in phrases like "Hey Siri, ask <name>" (set your assistant's name in Local.xcconfig).
+VC_SIRI_ALIAS = Agent
 CODE_SIGN_ENTITLEMENTS = ClaudeVision/ClaudeVision.entitlements
 CODE_SIGN_STYLE = Automatic
 
