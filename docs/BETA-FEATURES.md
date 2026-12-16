@@ -69,3 +69,18 @@ activity rows. See the README and [PORTING.md](PORTING.md).
 plays Claude's part. A simulator build of the app reads `VC_HOST`, `VC_PORT`, `VC_TOKEN_FILE`, `VC_BETA` and
 `VC_SEND` (see the header of the rig, and [PORTING.md](PORTING.md) for the full list). These hooks are compiled only into
 DEBUG simulator builds.
+
+## Personal details Ava may say aloud (`personal_info`)
+
+A small encrypted file of facts you approved to be spoken (preferred name, coffee order, sizes). It is separate from any
+main profile or vault, has its own `age` key (macOS Keychain item `visionclaude-ava-personal`), and the glasses session
+can only read it through one tool, `personal_info(topic)`. There is no write path from the session.
+
+- Set up and edit in a terminal: `bun ClaudeVision/tools/ava-personal.ts init | edit | add | remove | list | check`.
+  `list` and `check` never print the text. `remove` keeps the previous encrypted version as `ava-personal.md.age.bak`.
+- Entry format: `## Title`, `speak: yes` or `speak: confirm`, optional `also: other names`, then the text (500 characters max).
+  Entries without a speak line are never returned. `confirm` entries wait up to 45 s for an Approve on the phone or watch.
+- No secrets: saving is refused for text that looks like a password, key, code, card, bank, ID or Social Security number.
+- Server side: 10 lookups per 10 minutes, the log records the topic and result (never the text), and the tool only exists
+  once the file does. Without the key (Keychain locked) lookups fail closed.
+- This is scoping, not a sandbox: another process running as you could still read the Keychain item.

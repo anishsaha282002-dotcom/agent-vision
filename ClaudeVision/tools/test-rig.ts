@@ -83,7 +83,11 @@ server.stdout!.on('data', (chunk) => {
     const { content, meta } = msg.params
     const said = String(content).split('\n')[0]
     log('got ←', JSON.stringify(content), `(${meta.source})`)
-    if (/phone-action-test/i.test(String(content))) {
+    if (/personal-test/i.test(String(content))) {
+      // Plays Claude looking up an approved personal detail ("personal-test <topic>").
+      send({ id: ++nextId, method: 'tools/call', params: { name: 'personal_info', arguments: { topic: String(content).split(/personal-test/i)[1]?.trim() ?? '' } } })
+      setTimeout(() => reply('Looked it up.', meta.message_id), 500)
+    } else if (/phone-action-test/i.test(String(content))) {
       // Plays Claude asking the phone to do things.
       const kind = /reminder/i.test(String(content)) ? { kind: 'reminder', title: 'Call the plumber', due: '2030-01-02T15:00:00-05:00' } : { kind: 'notify', title: 'Rig says hi', body: 'A notification asked for by the assistant.' }
       send({ id: ++nextId, method: 'tools/call', params: { name: 'phone_action', arguments: kind } })

@@ -143,12 +143,20 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-        Task { @MainActor in self.push() }
+        Task { @MainActor in
+            print("[Watch] activated: paired \(session.isPaired), app installed \(session.isWatchAppInstalled), reachable \(session.isReachable)")
+            self.push()
+        }
     }
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
     nonisolated func sessionDidDeactivate(_ session: WCSession) { session.activate() }
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) { Task { @MainActor in self.push() } }
-    nonisolated func sessionWatchStateDidChange(_ session: WCSession) { Task { @MainActor in self.push() } }
+    nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
+        Task { @MainActor in
+            print("[Watch] state changed: paired \(session.isPaired), app installed \(session.isWatchAppInstalled), reachable \(session.isReachable)")
+            self.push()
+        }
+    }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
         Task { @MainActor in replyHandler(await self.handle(message)) }

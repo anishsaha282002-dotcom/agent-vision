@@ -25,6 +25,7 @@ import { z } from 'zod'
 import { Notes } from './notes'
 import { MemoryBank } from './memory'
 import { Approvals } from './approvals'
+import { Personal } from './personal'
 import { PendingActions, parseAction } from './phone'
 import { Shortcuts } from './shortcuts'
 import { ClaudeActivity, splitThoughts, type Step } from './activity'
@@ -383,19 +384,31 @@ const PermissionRequestSchema = z.object({
   method: z.literal('notifications/claude/channel/permission_request'),
   params: z.object({ request_id: z.string(), tool_name: z.string(), description: z.string().optional().default(''), input_preview: z.string().optional().default('') }),
 })
+const onApprovalChange = (kind: 'new' | 'done', a: unknown) => {
+  if (kind === 'new') {
+    broadcast({ type: 'approval', approval: a })
+    log(`🔔 approval asked: ${(a as { title: string }).title} (${clients.size} phone(s))`)
+  } else {
+    const d = a as { id: string; behavior: string; by: string }
+    broadcast({ type: 'approval_done', id: d.id, behavior: d.behavior, by: d.by })
+    log(`🔔 approval ${d.id}: ${d.behavior} (${d.by})`)
+  }
+}
 const approvals = new Approvals({
   verdict: (request_id, behavior) => mcp.notification({ method: 'notifications/claude/channel/permission', params: { request_id, behavior } }),
-  changed: (kind, a) => {
-    if (kind === 'new') {
-      broadcast({ type: 'approval', approval: a })
-      log(`🔔 approval asked: ${(a as { title: string }).title} (${clients.size} phone(s))`)
-    } else {
-      const d = a as { id: string; behavior: string; by: string }
-      broadcast({ type: 'approval_done', id: d.id, behavior: d.behavior, by: d.by })
-      log(`🔔 approval ${d.id}: ${d.behavior} (${d.by})`)
-    }
-  },
+  changed: onApprovalChange,
 })
+// "Say this personal detail aloud?" questions use their own list so they never reach Claude Code as permission verdicts.
+const confirmWaiters = new Map<string, (allowed: boolean) => void>()
+const confirms = new Approvals({ verdict: (id, behavior) => { confirmWaiters.get(id)?.(behavior === 'allow') }, changed: onApprovalChange })
+const askConfirm = (title: string) => new Promise<boolean>(res => {
+  const id = Array.from({ length: 8 }, () => 'abcdefghijkmnopqrstuvwxyz'[Math.floor(Math.random() * 25)]).join('')
+  const t = setTimeout(() => { confirmWaiters.delete(id); confirms.cancel(id); res(false) }, 45_000)
+  confirmWaiters.set(id, ok => { clearTimeout(t); confirmWaiters.delete(id); res(ok) })
+  confirms.add({ request_id: id, tool_name: 'ava_personal', description: `Ava wants to say "${title.slice(0, 60)}" aloud`, input_preview: '' })
+})
+const resolveApproval = async (id: string, behavior: 'allow' | 'deny', by: string) => (await approvals.resolve(id, behavior, by)) || (await confirms.resolve(id, behavior, by))
+const personal = new Personal({ stateDir: STATE_DIR, confirm: askConfirm, log })
 const pendingActions = new PendingActions()
 const shortcuts = new Shortcuts(STATE_DIR)
 mcp.setNotificationHandler(PermissionRequestSchema, async ({ params }) => { approvals.add(params) })
@@ -443,6 +456,11 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['kind'],
       },
     },
+    ...(personal.enabled() ? [{
+      name: 'personal_info',
+      description: 'Read-only: look up a personal detail the user approved for you to SAY ALOUD (their preferred name, coffee order, sizes and similar). Call it only when the user asks for or clearly needs that detail. Pass a short topic such as "coffee order"; leave topic empty to list approved topics. Some details need a tap on their phone or watch first. Say the answer in your spoken reply and nowhere else; never save it to notes, files or messages.',
+      inputSchema: { type: 'object', properties: { topic: { type: 'string', description: 'What detail, e.g. "shirt size"' } } },
+    }] : []),
     ...(shortcuts.allowed().length ? [{
       name: 'run_shortcut',
       description: `Run an Apple Shortcut on the user\'s Mac (lights, scenes, messages, anything they built). Only these are allowed: ${shortcuts.allowed().map(n => `"${n}"`).join(', ')}. Run one only when the user asked for it.`,
@@ -521,6 +539,10 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const r = await result
         log(`📲 phone action ${action.kind}: ${r.ok ? 'done' : r.message}`)
         return { content: [{ type: 'text', text: r.ok ? `Done: ${r.message}` : `Not done: ${r.message}` }] }
+      }
+      case 'personal_info': {
+        if (!personal.enabled()) throw new Error('personal details are not set up')
+        return { content: [{ type: 'text', text: await personal.lookup(String(args.topic ?? '')) }] }
       }
       case 'run_shortcut': {
         const r = await shortcuts.run(String(args.name ?? ''), args.input ? String(args.input) : undefined)
@@ -1006,12 +1028,12 @@ Bun.serve({
     // ── Notes from the phone: quick notes and finished meeting notes (text only) ──
     if (url.pathname === '/approvals' && req.method === 'GET') {
       if (!checkAuth(req)) return unauthorized()
-      return Response.json({ approvals: approvals.pending() })
+      return Response.json({ approvals: [...approvals.pending(), ...confirms.pending()].sort((a, b) => a.at - b.at) })
     }
     if (url.pathname === '/approval' && req.method === 'POST') {
       if (!checkAuth(req)) return unauthorized()
       const body = await req.json().catch(() => ({})) as { id?: string; behavior?: string; by?: string }
-      const ok = await approvals.resolve(String(body.id ?? ''), body.behavior as 'allow' | 'deny', String(body.by ?? 'phone').slice(0, 20))
+      const ok = await resolveApproval(String(body.id ?? ''), body.behavior as 'allow' | 'deny', String(body.by ?? 'phone').slice(0, 20))
       return Response.json({ ok }, { status: ok ? 200 : 404 })
     }
     if (url.pathname === '/memory/status' && req.method === 'GET') {
@@ -1140,7 +1162,7 @@ Bun.serve({
         }
         if ((msg as { type?: string }).type === 'approval') {
           const m = msg as { id?: string; behavior?: string; by?: string }
-          void approvals.resolve(String(m.id ?? ''), m.behavior as 'allow' | 'deny', String(m.by ?? 'phone').slice(0, 20))
+          void resolveApproval(String(m.id ?? ''), m.behavior as 'allow' | 'deny', String(m.by ?? 'phone').slice(0, 20))
           return
         }
         const id = msg.id ?? nextId()
