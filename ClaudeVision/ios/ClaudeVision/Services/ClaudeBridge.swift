@@ -22,6 +22,9 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
     var onThinking: ((String) -> Void)?
     var onStep: ((String, String, String?) -> Void)?   // kind, title, detail
     var onAction: ((String, [String: Any]) -> Void)?   // id, action
+    var onHome: ((String, String) -> Void)?   // id, sentence for Home Assistant
+    var onAmbient: ((String, [String: Any]) -> Void)?   // id, request (ambient mode control from the assistant)
+    var onCamera: ((String, [String: Any]) -> Void)?   // id, request (photo or video asked for by the assistant)
     var onApproval: ((Approval) -> Void)?
     var onApprovalDone: ((String, String, String) -> Void)?   // id, behavior, by
     var onDisconnect: (() -> Void)?
@@ -311,6 +314,12 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
             case "action":
                 if let id = json["id"] as? String, let action = json["action"] as? [String: Any] { self.onAction?(id, action) }
+            case "home":
+                if let id = json["id"] as? String, let say = json["say"] as? String { self.onHome?(id, say) }
+            case "ambient":
+                if let id = json["id"] as? String, let request = json["request"] as? [String: Any] { self.onAmbient?(id, request) }
+            case "camera":
+                if let id = json["id"] as? String, let request = json["request"] as? [String: Any] { self.onCamera?(id, request) }
 
             case "approval":
                 if let a = (json["approval"] as? [String: Any]).flatMap(Approval.init(json:)) { self.onApproval?(a) }
@@ -402,6 +411,95 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["heard": heard, "said": said, "via": via])
         URLSession.shared.dataTask(with: request).resume()
+    }
+
+    /// Sends a photo or video the assistant asked for back to the server, which saves it and tells the assistant where.
+    func uploadCapture(id: String, file: Data, ext: String) async throws {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("camera-result"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        let boundary = "VisionClaude-\(UUID().uuidString)"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let mime = ["jpg": "image/jpeg", "heic": "image/heic", "mp4": "video/mp4", "mov": "video/quicktime", "mjpeg": "video/x-mjpeg"][ext] ?? "application/octet-stream"
+        var body = Data()
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n\(id)\r\n".data(using: .utf8)!)
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"capture.\(ext)\"\r\nContent-Type: \(mime)\r\n\r\n".data(using: .utf8)!)
+        body.append(file)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        let (_, response) = try await URLSession.shared.upload(for: request, from: body)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 204 else {
+            throw ClaudeBridgeError.serverError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0, message: "Upload failed")
+        }
+    }
+
+    struct StagedItem: Identifiable, Equatable {
+        let id: String, text: String, kind: String, source: String, place: String?, confidence: Double, sensitive: Bool, expires: Date
+    }
+
+    /// The short-term memories waiting for your review on the Mac.
+    func fetchStaged() async -> [StagedItem]? {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("staging/pending"))
+        request.timeoutInterval = 10
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        guard let (data, response) = try? await URLSession.shared.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let list = json["items"] as? [[String: Any]] else { return nil }
+        return list.compactMap { d in
+            guard let id = d["id"] as? String, let text = d["text"] as? String else { return nil }
+            return StagedItem(id: id, text: text, kind: d["kind"] as? String ?? "observation", source: d["source"] as? String ?? "audio", place: d["place"] as? String,
+                              confidence: d["confidence"] as? Double ?? 0.5, sensitive: (d["sensitivity"] as? String) != "low",
+                              expires: Date(timeIntervalSince1970: (d["expires"] as? Double ?? 0) / 1000))
+        }
+    }
+
+    /// Promote (into the real vault, or a reminder for a to-do) or dismiss one waiting memory.
+    func decideStaged(id: String, promote: Bool) async -> (ok: Bool, message: String) {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("staging/decide"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["id": id, "action": promote ? "promote" : "dismiss"])
+        guard let (data, _) = try? await URLSession.shared.data(for: request), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (false, "I couldn't reach your Mac.") }
+        return (json["ok"] as? Bool ?? false, json["message"] as? String ?? json["error"] as? String ?? "")
+    }
+
+    struct HomeFetchError: Error { let message: String }
+
+    /// The home address(es) on the Contacts card of the Mac this phone talks to.
+    func fetchHomeAddresses() async -> Result<[(name: String, address: String)], HomeFetchError> {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("ambient-home"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 70   // the Mac may be waiting for you to click Allow on its Contacts prompt
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        guard let (data, response) = try? await URLSession.shared.data(for: request), let http = response as? HTTPURLResponse,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .failure(HomeFetchError(message: "I couldn't reach your Mac to read your Contacts card."))
+        }
+        guard http.statusCode == 200 else { return .failure(HomeFetchError(message: json["error"] as? String ?? "Your Mac couldn't read the Contacts card.")) }
+        let items = (json["addresses"] as? [[String: Any]] ?? []).compactMap { d -> (name: String, address: String)? in
+            guard let a = d["address"] as? String else { return nil }
+            return (d["name"] as? String ?? "Home", a)
+        }
+        return items.isEmpty ? .failure(HomeFetchError(message: "There is no home address on your Contacts card.")) : .success(items)
+    }
+
+    /// One automatic glance from the glasses (ambient mode). The server says whether it passed the picture on.
+    func uploadAmbientFrame(_ jpeg: Data) async -> (sent: Bool, reason: String) {
+        var request = URLRequest(url: config.baseURL.appendingPathComponent("ambient-frame"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        if !config.trimmedToken.isEmpty { request.setValue("Bearer \(config.trimmedToken)", forHTTPHeaderField: "Authorization") }
+        let boundary = "VisionClaude-\(UUID().uuidString)"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        var body = Data()
+        body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"glance.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append(jpeg)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        guard let (data, response) = try? await URLSession.shared.upload(for: request, from: body),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (false, "unreachable") }
+        return (json["sent"] as? Bool ?? false, json["reason"] as? String ?? "")
     }
 
     func uploadImage(text: String, image: Data, source: String = "iphone") async throws {

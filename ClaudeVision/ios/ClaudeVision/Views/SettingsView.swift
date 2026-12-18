@@ -58,6 +58,9 @@ struct SettingsView: View {
                 // -- Quick notes and meeting notes --
                 notesSection
 
+                // -- Ambient mode: automatic looks through the glasses --
+                ambientSection
+
                 // -- A starter memory bank for the assistants --
                 memorySection
 
@@ -780,6 +783,172 @@ struct SettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             micModeName = MicMode.activeName
+        }
+    }
+
+    // MARK: - Ambient mode
+
+    @ObservedObject private var ambientEngine = AmbientEngine.shared
+    @State private var ambientNote: String?
+    @State private var ambientBusy = false
+    @State private var staged: [ClaudeBridge.StagedItem]?
+    @State private var stagedNote: String?
+
+    private func loadStaged() {
+        Task { @MainActor in
+            staged = await ambientEngine.fetchStaged?()
+            stagedNote = staged == nil ? "Couldn't reach your Mac." : nil
+        }
+    }
+
+    private func decide(_ item: ClaudeBridge.StagedItem, promote: Bool) {
+        Task { @MainActor in
+            stagedNote = await ambientEngine.decideStaged?(item.id, promote)
+            staged?.removeAll { $0.id == item.id }
+            loadStaged()
+        }
+    }
+
+    private var ambientSwitch: Binding<Bool> {
+        Binding(get: { config.ambient.enabled }, set: { on in
+            config.ambient.enabled = on
+            config.ambient.manualUntil = on && config.ambient.autoOffMinutes > 0 ? Date().addingTimeInterval(Double(config.ambient.autoOffMinutes) * 60) : nil
+        })
+    }
+
+    private func runAmbient(_ work: @escaping () async -> String) {
+        guard !ambientBusy else { return }
+        ambientBusy = true
+        ambientNote = nil
+        Task { @MainActor in
+            ambientNote = await work()
+            ambientBusy = false
+        }
+    }
+
+    private var ambientSection: some View {
+        Section {
+            Toggle(isOn: ambientSwitch) {
+                HStack(spacing: 14) {
+                    settingIcon("eye", color: .purple)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ambient mode")
+                        Text(ambientEngine.isActive ? "On: \(ambientEngine.reason)" : (ambientEngine.reason.hasPrefix("paused") ? ambientEngine.reason.capitalized : "Off"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Text("While it is on, the glasses look around every so often and send a picture to the assistant only when the scene changed. The assistant stays silent unless something matters. Say \"turn on ambient mode\" or \"turn off ambient mode\".")
+                .font(.caption).foregroundStyle(.secondary)
+
+            Toggle(isOn: $config.ambient.look) {
+                VStack(alignment: .leading, spacing: 2) { Text("Look"); Text("Pictures from the glasses").font(.caption).foregroundStyle(.secondary) }
+            }
+            Toggle(isOn: $config.ambient.listen) {
+                VStack(alignment: .leading, spacing: 2) { Text("Listen"); Text("Short notes from what you say").font(.caption).foregroundStyle(.secondary) }
+            }
+            if config.ambient.listen {
+                Picker("Check what I said every", selection: $config.ambient.listenEveryMinutes) {
+                    ForEach([5, 10, 15, 30], id: \.self) { Text("\($0) minutes").tag($0) }
+                }
+                Text("Only your voice is kept (judged by how loud and close it is, so say \"Hey \(config.wakeWord.isEmpty ? "Claude" : config.wakeWord)\" a few times first so it learns your level). What you say is turned into text on this phone and thrown away after a few minutes; only a handful of short lines (decisions, to-dos, facts) are sent to a separate staging vault on your Mac. Nothing reaches your real vault until it is checked.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("Look every", selection: $config.ambient.intervalSeconds) {
+                ForEach([15, 30, 60, 120, 300], id: \.self) { Text($0 < 60 ? "\($0) seconds" : "\($0 / 60) minute\($0 == 60 ? "" : "s")").tag($0) }
+            }
+            Picker("Sensitivity", selection: $config.ambient.sensitivity) {
+                Text("Low: big changes only").tag("low")
+                Text("Normal").tag("normal")
+                Text("High: small changes too").tag("high")
+            }
+            Stepper("At most \(config.ambient.maxPerHour) pictures an hour", value: $config.ambient.maxPerHour, in: 1...60)
+            Picker("Switch off by itself after", selection: $config.ambient.autoOffMinutes) {
+                Text("Never").tag(0)
+                ForEach([60, 120, 240, 480], id: \.self) { Text("\($0 / 60) hour\($0 == 60 ? "" : "s")").tag($0) }
+            }
+            Toggle("Say it when ambient mode turns on or off", isOn: $config.ambient.announce)
+
+            if config.ambient.places.isEmpty {
+                Text("No places yet. Say \"add my current location to auto ambient\", or \"add my home to auto ambient\".")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach($config.ambient.places) { $place in
+                HStack(spacing: 12) {
+                    Image(systemName: place.isBlock ? "eye.slash" : "location.circle.fill")
+                        .foregroundStyle(place.isBlock ? Color.red : Color.purple)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(place.name)
+                        Text("\(place.isBlock ? "Never runs here" : "Turns on by itself") · \(Int(place.radius)) m · \(place.source)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !place.isBlock {
+                        Toggle("Brief", isOn: $place.brief).labelsHidden().accessibilityLabel("Brief me when I arrive at \(place.name)")
+                        Text("Brief").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Button {
+                        config.ambient.places.removeAll { $0.id == place.id }
+                    } label: { Image(systemName: "trash").foregroundStyle(.secondary) }
+                        .buttonStyle(.borderless)
+                }
+            }
+            Button {
+                runAmbient {
+                    switch await ambientEngine.addCurrentLocation(name: nil, block: false, source: "settings") {
+                    case .added(let p): return "Added \(p.name)."
+                    case .exists(let p): return "\(p.name) already covers this spot."
+                    case .failed(let m): return m
+                    }
+                }
+            } label: { Label("Turn on by itself at my current location", systemImage: "location.fill") }
+            Button {
+                runAmbient {
+                    switch await ambientEngine.addCurrentLocation(name: nil, block: true, source: "settings") {
+                    case .added(let p): return "Added \(p.name). Ambient mode will never run here."
+                    case .exists(let p): return "\(p.name) already covers this spot."
+                    case .failed(let m): return m
+                    }
+                }
+            } label: { Label("Never run at my current location", systemImage: "eye.slash") }
+            Button {
+                runAmbient { await ambientEngine.fetchHome?() ?? "Not connected to your Mac." }
+            } label: { Label("Add my home from Contacts on the Mac", systemImage: "house") }
+            if ambientBusy { ProgressView() }
+            if let note = ambientNote { Text(note).font(.caption).foregroundStyle(.secondary) }
+            if !config.ambient.places.isEmpty, ambientEngine.authorization != .authorizedAlways {
+                Button("Allow Location \"Always\" so places work with the app closed") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+                .font(.caption)
+            }
+            Toggle("Daily reminder to review the inbox", isOn: $config.ambient.reviewReminder)
+            if config.ambient.reviewReminder {
+                Picker("Remind me at", selection: $config.ambient.reviewHour) {
+                    ForEach(0..<24, id: \.self) { h in Text(Calendar.current.date(from: DateComponents(hour: h)).map { $0.formatted(date: .omitted, time: .shortened) } ?? "\(h):00").tag(h) }
+                }
+            }
+            Button { loadStaged() } label: {
+                Label(staged.map { "Ambient inbox (\($0.count) waiting)" } ?? "Open ambient inbox", systemImage: "tray")
+            }
+            if let note = stagedNote { Text(note).font(.caption).foregroundStyle(.secondary) }
+            ForEach(staged ?? []) { item in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.text)
+                    Text("\(item.kind) · \(item.source)\(item.place.map { " · \($0)" } ?? "") · \(Int(item.confidence * 100))%\(item.sensitive ? " · personal" : "") · expires \(item.expires.formatted(date: .abbreviated, time: .omitted))")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button(item.kind == "todo" ? "Make a reminder" : "Save to vault") { decide(item, promote: true) }.buttonStyle(.borderedProminent).controlSize(.small)
+                        Button("Dismiss") { decide(item, promote: false) }.buttonStyle(.bordered).controlSize(.small)
+                    }
+                }
+            }
+            Text("Pictures go to your Mac only while it is on, are deleted when you turn it off, and are never sent while you are talking to the assistant or in a meeting. Your location stays on this phone. Tell people nearby if you use it around them; laws about recording differ by place.")
+                .font(.caption).foregroundStyle(.secondary)
+        } header: {
+            Label("Ambient mode", systemImage: "eye")
+                .textCase(nil)
+                .font(.subheadline.weight(.semibold))
         }
     }
 

@@ -27,6 +27,7 @@ struct ContentView: View {
     @State private var attachError: String?
     @State private var showStatusDetail = false
     @ObservedObject private var meeting = MeetingNotes.shared
+    @ObservedObject private var ambient = AmbientEngine.shared
     @ObservedObject private var scheduler = MeetingScheduler.shared
 
     var body: some View {
@@ -484,6 +485,27 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Connection status")
             .accessibilityHint("Shows details")
+
+            if ambient.isActive || ambient.reason.hasPrefix("paused") {
+                Button {
+                    triggerHaptic(.light)
+                    viewModel.config.ambient.enabled = false
+                    viewModel.config.ambient.manualUntil = nil
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: ambient.isActive ? "eye.fill" : "eye.slash")
+                            .scaledFont(11, weight: .semibold)
+                        Text(ambient.isActive ? "Ambient" : "Paused")
+                            .scaledFont(11, weight: .semibold, design: .rounded)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .liquidGlassCapsule(tint: (ambient.isActive ? Color.purple : Color.gray).opacity(0.3))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(ambient.isActive ? "Ambient mode on, \(ambient.reason). Tap to turn the switch off." : "Ambient mode paused")
+            }
 
             if meeting.isActive || meeting.isSaving {
                 Button {

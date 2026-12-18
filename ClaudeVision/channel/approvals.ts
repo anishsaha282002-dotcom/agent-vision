@@ -25,6 +25,11 @@ export function describe(tool: string, description: string, preview: string): { 
   try { parsed = JSON.parse(p) } catch {}
   const field = (...k: string[]) => { for (const x of k) { const v = parsed?.[x]; if (typeof v === 'string' && v) return v } return '' }
   const lower = tool.toLowerCase()
+  if (lower === 'ava_camera') return { title: 'Use a camera?', detail: clean(description, 300), risk: 'high' }
+  if (lower === 'ava_home') return { title: 'Control the home?', detail: clean(description, 300), risk: 'high' }
+  if (lower === 'ava_staging') return { title: 'Save to your vault?', detail: clean(description, 300), risk: 'medium' }
+  if (lower === 'ava_ambient') return { title: 'Ambient mode?', detail: clean(description, 300), risk: 'high' }
+  if (lower === 'ava_personal') return { title: 'Say a personal detail?', detail: clean(description, 300), risk: 'medium' }
   if (lower === 'bash' || lower === 'powershell') {
     const cmd = field('command') || p
     const risky = /\b(rm\s+-[a-z]*[rf]|sudo|mkfs|dd\s+if=|chmod\s+-R|chown\s+-R|git\s+push|git\s+reset\s+--hard|curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|launchctl|killall|pkill|shutdown|reboot|drop\s+table|--force)\b/i.test(cmd)
@@ -55,6 +60,11 @@ export class Approvals {
     while (this.items.size > 20) this.items.delete(this.items.keys().next().value as string)
     this.o.changed('new', a)
     return a
+  }
+
+  /** Drops a request nobody answered in time. */
+  cancel(id: string) {
+    if (this.items.delete(id)) this.o.changed('done', { id, behavior: 'expired', by: 'timeout' })
   }
 
   pending(): Approval[] { this.sweep(); return [...this.items.values()].sort((a, b) => a.at - b.at) }

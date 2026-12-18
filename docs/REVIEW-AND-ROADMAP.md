@@ -95,3 +95,13 @@ H1-H3 and M1, M4-M7 fixed, M2 partly, M3 mitigated and M8 documented, all on bra
 ## 5. Open questions
 - Does the Meta capture-button event also reach Meta AI? Test on device.
 - Which Meta account type and verification path will be used for Developer Mode (see the HypedUp Studios business verification work).
+
+## 6. Later: share one core in Rust (and Python for standalone tools)
+Not scheduled. Today the server and tools are TypeScript on Bun (inherited from upstream) and the apps are Swift, so some rules exist twice
+(approval wording and risk, voice approve/deny phrases, personal-detail secret checks, the channel client).
+- Idea: a small Rust crate holding the shared rules, built as an XCFramework with UniFFI for the iPhone app and as a command-line tool for the Mac.
+  The existing test harnesses (approvals, memory, personal, phone actions) become the contract it must pass.
+- Order: (1) personal-detail parser and secret checks, (2) approval describe/risk, (3) channel client, (4) only then weigh replacing the server.
+  The server stays TypeScript while we track upstream; replacing it means leaving upstream's merge path.
+- watchOS is the weak spot: Rust support there is a lower tier (nightly toolchain), so the watch may keep a Swift copy.
+- New standalone tools that do not need server code: write them in Python by default.

@@ -213,6 +213,24 @@ export class Notes {
     return file
   }
 
+  /** A short-term memory that passed review (or was safe to move on by itself): one line in that day's "Ava memory" note. */
+  memory(m: { id: string; kind: string; text: string; source: string; place?: string; ts: number }): string {
+    const at = new Date(Number.isFinite(m.ts) ? m.ts : Date.now())
+    const folder = join(this.dir, 'Memory')
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const file = join(folder, `${dateOf(at)} Ava memory.md`)
+    if (!existsSync(file)) {
+      writeFileSync(file, `---\ntitle: "Ava memory ${dateOf(at)}"\ndate: ${dateOf(at)}\ntype: memory\nstatus: active\ntags: [memory, ava-ambient]\n---\n\n# Ava memory ${dateOf(at)}\n\nShort-term memories from ambient mode that were checked and kept.\n\n`, { mode: 0o600 })
+    }
+    const kind = clean(m.kind, 20).replace(/[^\w-]/g, '')
+    const place = m.place ? `, ${clean(m.place, 40).replace(/[()]/g, '')}` : ''
+    const id = String(m.id).replace(/[^a-z0-9]/gi, '').slice(0, 16)
+    appendFileSync(file, `- ${timeOf(at)} · ${kind} · ${clean(m.text, 300).replace(/\s*\n+\s*/g, ' ')} (${clean(m.source, 12).replace(/[^\w]/g, '')}${place})${id ? ` ^${id}` : ''}\n`)
+    try { chmodSync(file, 0o600) } catch {}
+    this.captured(file, 'Ava memory', at)
+    return `Memory/${dateOf(at)} Ava memory`
+  }
+
   /** A finished meeting: summary, decisions, action items (and the transcript only if the phone sent it). */
   meeting(m: MeetingNote, now = new Date()): string {
     const started = m.startedAt && !Number.isNaN(Date.parse(m.startedAt)) ? new Date(m.startedAt) : now

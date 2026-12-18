@@ -83,7 +83,34 @@ server.stdout!.on('data', (chunk) => {
     const { content, meta } = msg.params
     const said = String(content).split('\n')[0]
     log('got ←', JSON.stringify(content), `(${meta.source})`)
-    if (/phone-action-test/i.test(String(content))) {
+    if (/personal-test/i.test(String(content))) {
+      // Plays Claude looking up an approved personal detail ("personal-test <topic>").
+      send({ id: ++nextId, method: 'tools/call', params: { name: 'personal_info', arguments: { topic: String(content).split(/personal-test/i)[1]?.trim() ?? '' } } })
+      setTimeout(() => reply('Looked it up.', meta.message_id), 500)
+    } else if (/camera-test/i.test(String(content))) {
+      // Plays Claude asking for a camera ("camera-test <glasses|phone|mac|home> <photo|video> [camera name]").
+      const [source = 'glasses', kind = 'photo', ...name] = (String(content).split(/camera-test/i)[1] ?? '').trim().split(/\s+/)
+      send({ id: ++nextId, method: 'tools/call', params: { name: 'camera', arguments: { source, kind, seconds: 3, camera: name.join(' ') } } })
+      setTimeout(() => reply('Asked for the camera.', meta.message_id), 500)
+    } else if (/home-test|dev-test|timer-test/i.test(String(content))) {
+      // Plays Claude using the home, dev_status and phone_action (timer) tools.
+      const text = String(content)
+      const call = /home-test/i.test(text) ? { name: 'home', arguments: { say: text.split(/home-test/i)[1].trim() } }
+        : /dev-test/i.test(text) ? { name: 'dev_status', arguments: { check: text.split(/dev-test/i)[1].trim() || undefined } }
+        : { name: 'phone_action', arguments: { kind: 'timer', seconds: 90, label: 'Tea' } }
+      send({ id: ++nextId, method: 'tools/call', params: call })
+      setTimeout(() => reply('Done with the tool.', meta.message_id), 500)
+    } else if (/staging-test/i.test(String(content))) {
+      // Plays Claude using the ambient inbox ("staging-test <add|list|promote|dismiss> [text or id]").
+      const [op = 'list', ...rest] = (String(content).split(/staging-test/i)[1] ?? '').trim().split(/\s+/)
+      send({ id: ++nextId, method: 'tools/call', params: { name: 'staging', arguments: { op, text: op === 'add' ? rest.join(' ') : undefined, kind: 'fact', confidence: 0.6, id: op === 'add' ? undefined : rest[0] } } })
+      setTimeout(() => reply('Used the ambient inbox.', meta.message_id), 500)
+    } else if (/ambient-test/i.test(String(content))) {
+      // Plays Claude controlling ambient mode ("ambient-test <op> [name]").
+      const [op = 'status', ...name] = (String(content).split(/ambient-test/i)[1] ?? '').trim().split(/\s+/)
+      send({ id: ++nextId, method: 'tools/call', params: { name: 'ambient', arguments: { op, name: name.join(' ') || undefined, address: op === 'add_address' ? '1 Infinite Loop Cupertino' : undefined } } })
+      setTimeout(() => reply('Asked about ambient mode.', meta.message_id), 500)
+    } else if (/phone-action-test/i.test(String(content))) {
       // Plays Claude asking the phone to do things.
       const kind = /reminder/i.test(String(content)) ? { kind: 'reminder', title: 'Call the plumber', due: '2030-01-02T15:00:00-05:00' } : { kind: 'notify', title: 'Rig says hi', body: 'A notification asked for by the assistant.' }
       send({ id: ++nextId, method: 'tools/call', params: { name: 'phone_action', arguments: kind } })

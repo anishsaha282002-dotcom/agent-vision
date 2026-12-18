@@ -63,6 +63,22 @@ final class AppleSync {
         do { try store.save(r, commit: true); return true } catch { print("[Apple] Reminder failed: \(error.localizedDescription)"); return false }
     }
 
+    /// "Remind me to ... when I get home": iOS watches the place itself, so it works with the app closed.
+    func addPlaceReminder(title: String, placeName: String, latitude: Double, longitude: Double, radius: Double, arrive: Bool) async -> Bool {
+        guard await remindersAccess(), let list = store.defaultCalendarForNewReminders() ?? agentList("Claude") else { return false }
+        let r = EKReminder(eventStore: store)
+        r.title = title
+        r.calendar = list
+        let place = EKStructuredLocation(title: placeName)
+        place.geoLocation = CLLocation(latitude: latitude, longitude: longitude)
+        place.radius = max(100, radius)
+        let alarm = EKAlarm()
+        alarm.structuredLocation = place
+        alarm.proximity = arrive ? .enter : .leave
+        r.addAlarm(alarm)
+        do { try store.save(r, commit: true); return true } catch { print("[Apple] Place reminder failed: \(error.localizedDescription)"); return false }
+    }
+
     // MARK: Calendar
 
     func addEvent(title: String, start: Date, minutes: Int, allDay: Bool) async -> Bool {

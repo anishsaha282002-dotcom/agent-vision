@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import UserNotifications
 
 /// Things the assistant asks this phone to do (through the server's phone_action tool): a notification, a reminder,
@@ -32,6 +33,22 @@ enum PhoneActions {
         case "note":
             let saved = await IntentChannel.note(action["text"] as? String ?? "")
             return (true, saved ? "note saved" : "note queued until the Mac is reachable")
+        case "timer":
+            let seconds = min(86_400, max(5, action["seconds"] as? Int ?? 0))
+            let content = UNMutableNotificationContent()
+            content.title = action["label"] as? String ?? "Timer"
+            content.body = "Time's up."
+            content.sound = .default
+            content.interruptionLevel = .timeSensitive
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(seconds), repeats: false)
+            do { try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "assistant.timer.\(UUID().uuidString)", content: content, trigger: trigger)); return (true, "timer set for \(AmbientEngine.duration(max(1, seconds / 60)))") }
+            catch { return (false, "notifications are not allowed for this app") }
+        case "navigate":
+            guard UIApplication.shared.applicationState == .active else { return (false, "iOS only starts navigation while the app is open on screen") }
+            let destination = (action["destination"] as? String ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            guard !destination.isEmpty, let url = URL(string: "http://maps.apple.com/?daddr=\(destination)&dirflg=d") else { return (false, "no destination") }
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            return (true, "directions opened in Maps")
         default:
             return (false, "unknown action")
         }

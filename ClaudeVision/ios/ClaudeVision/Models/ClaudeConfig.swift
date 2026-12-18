@@ -45,6 +45,8 @@ struct ClaudeConfig: Codable {
     var listening = ListeningSettings()
     /// Quick notes and meeting notes.
     var notes = NotesSettings()
+    /// Ambient mode: automatic looks through the glasses, switched by Settings, voice, or places.
+    var ambient = AmbientSettings()
     /// What the assistant is called on screen. Empty: the wake word, capitalised.
     var agentName: String = ""
     /// Lets the assistant ask this phone for a notification, reminder, calendar event or note (off until you turn it on).
@@ -237,7 +239,7 @@ extension ClaudeConfig {
         case gatewayHost, gatewayPort, videoFrameInterval, videoJPEGQuality, speechPauseThreshold
         case elevenLabsAPIKey, elevenLabsVoiceId, channelToken, awayHost
         case homeAssistantURL, homeAssistantFirst, filmingMode, homeAssistantVoice, listenMode, wakeWord
-        case appleVoiceId, appleBackupVoiceId, beta, ttsProvider, brainProvider, brainTier, listening, agentName, notes, allowPhoneActions, spotlightNotes
+        case appleVoiceId, appleBackupVoiceId, beta, ttsProvider, brainProvider, brainTier, listening, agentName, notes, allowPhoneActions, spotlightNotes, ambient
     }
 
     func encode(to encoder: Encoder) throws {
@@ -263,6 +265,7 @@ extension ClaudeConfig {
         try c.encode(allowPhoneActions, forKey: .allowPhoneActions)
         try c.encode(spotlightNotes, forKey: .spotlightNotes)
         try c.encode(notes, forKey: .notes)
+        try c.encode(ambient, forKey: .ambient)
         try c.encode(ttsProvider, forKey: .ttsProvider)
         try c.encode(brainProvider, forKey: .brainProvider)
         try c.encode(brainTier, forKey: .brainTier)
@@ -298,6 +301,7 @@ extension ClaudeConfig {
         listening = try c.decodeIfPresent(ListeningSettings.self, forKey: .listening) ?? listening
         agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? agentName
         notes = try c.decodeIfPresent(NotesSettings.self, forKey: .notes) ?? notes
+        ambient = try c.decodeIfPresent(AmbientSettings.self, forKey: .ambient) ?? ambient
         allowPhoneActions = try c.decodeIfPresent(Bool.self, forKey: .allowPhoneActions) ?? false
         spotlightNotes = try c.decodeIfPresent(Bool.self, forKey: .spotlightNotes) ?? false
         ttsProvider = try c.decodeIfPresent(String.self, forKey: .ttsProvider) ?? ttsProvider
