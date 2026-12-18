@@ -429,6 +429,7 @@ class SessionViewModel: ObservableObject {
                     return
                 }
                 if self.openMicMessageID != nil { ListeningStore.shared.answered(); self.openMicMessageID = nil }
+                if UIApplication.shared.applicationState != .active, !text.isEmpty { BackgroundKeeper.shared.notifyReply(text) }
                 // What it did on the way is folded into a row between the bubbles; only the spoken text is a bubble.
                 let steps = self.pendingSteps + thoughts
                 if !steps.isEmpty {

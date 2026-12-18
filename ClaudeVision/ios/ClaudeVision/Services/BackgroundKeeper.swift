@@ -143,6 +143,18 @@ final class BackgroundKeeper {
         UNUserNotificationCenter.current().add(req)
     }
 
+    /// An answer that arrived while the app was not on screen, so it is not missed.
+    func notifyReply(_ text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Ava"
+        content.body = String(text.prefix(240))
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.threadIdentifier = "ava.reply"
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "visionclaude.reply.\(UUID().uuidString)", content: content,
+                                                                     trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)))
+    }
+
     func clearDisconnectedNotice() {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["visionclaude.disconnected"])
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["visionclaude.disconnected"])

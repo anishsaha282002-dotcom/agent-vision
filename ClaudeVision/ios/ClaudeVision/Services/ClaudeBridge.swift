@@ -288,6 +288,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                     self.isConnected = true
                     self.reconnectAttempts = 0
                     self.startPingTimer()
+                    self.sendHello()
                 }
                 self.onStatus?(status)
 
@@ -331,6 +332,15 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
                 break
             }
         }
+    }
+
+    /// Tells the Mac what this build of the app can do, so Ava never asks for something it cannot answer
+    /// and the Mac can tell when the installed app is out of date.
+    func sendHello() {
+        let info = Bundle.main.infoDictionary
+        let version = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        sendJSON(["type": "hello", "version": version,
+                  "features": ["camera", "ambient", "staging", "timer", "navigate", "queued-replies"]])
     }
 
     /// A small JSON message to the server over the open socket.

@@ -162,3 +162,22 @@ Ambient mode used to drop anything private. Now:
 - **Read and file what you see.** Ask "read this label and file it": Ava takes a glasses photo, reads it, and files facts and numbers in the ambient inbox, to-dos as Reminders, ideas as capture notes. She is told never to file credentials she can see.
 - **Desktop handoff.** `bun ClaudeVision/tools/handoff.ts [N] [--copy]` prints the last N exchanges from the shared journal plus what waits in the ambient inbox, ready to paste into a desktop Claude session.
 - **Already there:** barge-in (speaking over Ava stops her), voice yes/no for approval cards, and open-ear wake word.
+
+## Staying in touch (never going quiet)
+
+Found in beta: camera requests failed with "the phone didn't answer" because the installed app was an old build, Ava kept
+saying she had no camera tool after it was added, and she said "hold on" and then never came back.
+
+- **App handshake.** The app tells the Mac its version and abilities when it connects. A camera or ambient request to an app that cannot do it
+  now fails at once with "the app is out of date", before any approval card, instead of 40 seconds of silence.
+- **Missed replies are kept.** A reply sent while the phone is between connections waits (up to 6 hours, 20 replies) and is delivered when the
+  app reconnects. When the app is not on screen, a reply also shows as a notification.
+- **Hold-on watchdog.** If Ava says "hold on" and no answer follows within 40 seconds (75 seconds if she never replied at all), the server wakes
+  her with a note. If she still does not answer, the server tells you plainly and asks you to repeat. Slow tools (an approval, a camera
+  capture) pause the clock for up to 2.5 minutes.
+- **`followup` tool.** Ava can schedule a note to herself (10 seconds to 24 hours, kept across restarts) and is woken at that time to report
+  back, even if you have said nothing.
+- **Context refresh.** A resumed session keeps what it believed before. When the tools or the app's abilities change, Ava gets a short system
+  note saying what she can do now and that earlier "I can't" statements may be out of date.
+- Waiting for an approval is spoken ("Waiting for your okay on the phone or watch.").
+- Test with the rig: `hold-test`, `followup-test <seconds> <note>`, and `VISIONCLAUDE_WATCHDOG_FAST=1` for short timers.
