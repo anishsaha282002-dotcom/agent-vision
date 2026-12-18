@@ -36,6 +36,9 @@ class SessionViewModel: ObservableObject {
             speechManager.configureAppleVoices(primary: config.appleVoiceId, backup: config.appleBackupVoiceId)
             applyBetaFeatures()
             applyFilmingMode()
+            AmbientEngine.shared.apply(config.ambient)
+            AmbientListener.shared.setActive(AmbientEngine.shared.isListening, everyMinutes: config.ambient.listenEveryMinutes)
+            scheduleAmbientReview()
             config.save()
         }
     }
@@ -88,6 +91,7 @@ class SessionViewModel: ObservableObject {
         self.bridge = ClaudeBridge(config: config)
         setupBindings()
         setupNotes()
+        setupAmbient()
         setupBridgeCallbacks()
         setupCodeDetection()
         rayBanManager.startMonitoringRegistration()
@@ -135,6 +139,7 @@ class SessionViewModel: ObservableObject {
                 self?.isConnected = connected
                 if connected {
                     self?.syncBrain(); BackgroundKeeper.shared.clearDisconnectedNotice()
+                    AmbientEngine.shared.pushStateNow()
                     Task { @MainActor in
                         guard let self else { return }
                         await NotesSync.shared.flush(bridge: self.bridge)
@@ -359,6 +364,25 @@ class SessionViewModel: ObservableObject {
                 guard let self else { return }
                 let r = await PhoneActions.perform(action, config: self.config)
                 self.bridge.sendJSON(["type": "action_result", "id": id, "ok": r.ok, "message": r.message])
+            }
+        }
+        bridge.onAmbient = { [weak self] id, request in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let r = await self.performAmbient(request)
+                self.bridge.sendJSON(["type": "action_result", "id": id, "ok": r.ok, "message": r.message])
+            }
+        }
+        bridge.onCamera = { [weak self] id, request in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let r = await CameraRequests.perform(request, config: self.config, glasses: self.rayBanManager, phoneCamera: self.cameraManager)
+                guard r.ok, let file = r.file else {
+                    self.bridge.sendJSON(["type": "action_result", "id": id, "ok": false, "message": r.message])
+                    return
+                }
+                do { try await self.bridge.uploadCapture(id: id, file: file, ext: r.ext) }
+                catch { self.bridge.sendJSON(["type": "action_result", "id": id, "ok": false, "message": "The capture could not be sent to the Mac."]) }
             }
         }
         bridge.onApproval = { a in Task { @MainActor in ApprovalCenter.shared.received(a) } }
@@ -887,6 +911,7 @@ class SessionViewModel: ObservableObject {
         speechManager.onSpeechPause = { [weak self] text in
             Task { @MainActor in
                 guard let self else { return }
+                self.offerToAmbientListening(text)
                 if MeetingNotes.shared.isActive { await self.handleMeetingSpeech(text); return }
                 guard let heard = self.gate(text) else {
                     print("[Session] Heard, not sent (not addressed; say \"Hey \(self.config.wakeWord)\" or press the button): \"\(text.prefix(60))\"")
@@ -917,6 +942,28 @@ class SessionViewModel: ObservableObject {
                     await ApprovalCenter.shared.answer(ask.id, decision, by: "voice")
                     self.speechManager.speak(decision == .allow ? "Approved." : "Denied.")
                     self.observeSpeechCompletion()
+                    return
+                }
+                // Place reminders and arrival briefings: "remind me to ... when I get home".
+                if heard.trusted, let place = AmbientCommand.parsePlace(heard.text) {
+                    await self.handlePlaceCommand(place, heard: heard.text)
+                    return
+                }
+                // "Save that to my passwords": copy what you just said and open Passwords (nothing was stored anywhere else).
+                if heard.trusted, AmbientCommand.isSavePassword(heard.text) {
+                    self.transcript.append(TranscriptMessage(role: .user, text: heard.text))
+                    if let said = AmbientListener.shared.takeCredential() {
+                        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: said]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)])
+                        if let url = URL(string: "passwords://") { UIApplication.shared.open(url, options: [:], completionHandler: nil) }
+                        self.localReply("Copied for one minute. In Passwords tap plus, paste it into a new entry and check it, since speech recognition can get passwords wrong.", spoken: "Copied. Paste it into a new entry in Passwords, and check it.")
+                    } else {
+                        self.localReply("I don't have anything to save. I only keep what you said in the last two minutes, and only while ambient listening is on.")
+                    }
+                    return
+                }
+                // Ambient mode commands: only speech that is certainly yours.
+                if heard.trusted, let ambient = AmbientCommand.parse(heard.text) {
+                    await self.handleAmbientCommand(ambient, heard: heard.text)
                     return
                 }
                 // Notes are commands you give on purpose: only speech that is certainly yours can start them.
@@ -1190,6 +1237,234 @@ class SessionViewModel: ObservableObject {
         transcript.insert(contentsOf: older, at: 0)
     }
 
+    // MARK: - Ambient mode
+
+    private func setupAmbient() {
+        let engine = AmbientEngine.shared
+        engine.onSettingsChanged = { [weak self] s in self?.config.ambient = s }
+        engine.announce = { [weak self] text in self?.announceAmbient(text) }
+        engine.captureFrame = { [weak self] in
+            guard let self, self.activeFrameSource == .rayBan, self.frameSourceStatus.isConnected else { return nil }
+            return await self.rayBanManager.captureFrame(timeout: 10)
+        }
+        engine.isBusy = { [weak self] in
+            guard let self else { return true }
+            return !self.isConnected || self.isProcessing || self.speechManager.isSpeaking || self.state == .thinking
+                || self.state == .speaking || MeetingNotes.shared.isActive || FocusQuiet.isOn
+        }
+        engine.pushState = { [weak self] json in self?.bridge.sendJSON(json) }
+        engine.fetchHome = { [weak self] in await self?.importHomeFromMac() ?? "Not connected." }
+        engine.upload = { [weak self] data in await self?.bridge.uploadAmbientFrame(data) ?? (false, "unreachable") }
+        let listener = AmbientListener.shared
+        listener.wakeWord = { [weak self] in self?.config.wakeWord ?? "" }
+        listener.send = { [weak self] items, place in
+            guard let self else { return .retry }
+            var body: [String: Any] = ["source": "audio", "items": items.map(\.json)]
+            if let place { body["place"] = place }
+            guard let data = try? JSONSerialization.data(withJSONObject: body) else { return .drop }
+            do { try await self.bridge.postJSON("staging/add", data); return .sent }
+            catch ClaudeBridgeError.serverError(let code, _) where code == 409 { return .drop }
+            catch { return .retry }
+        }
+        engine.listeningChanged = { [weak self] on in
+            AmbientListener.shared.setActive(on, everyMinutes: self?.config.ambient.listenEveryMinutes ?? 10)
+        }
+        engine.fetchStaged = { [weak self] in await self?.bridge.fetchStaged() }
+        engine.decideStaged = { [weak self] id, promote in await self?.bridge.decideStaged(id: id, promote: promote).message ?? "Not connected." }
+        engine.onArrive = { [weak self] place in Task { @MainActor in await self?.giveArrivalBriefing(place) } }
+        bridge.onHome = { [weak self] id, say in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let token = HomeAssistantToken.load()
+                guard let url = self.config.homeAssistantBaseURL, !token.isEmpty else {
+                    self.bridge.sendJSON(["type": "action_result", "id": id, "ok": false, "message": "Home Assistant isn't set up in this app's settings."]); return
+                }
+                var client = HomeAssistantClient(baseURL: url, token: token)
+                client.timeout = 8
+                if let r = await client.handle(say) { self.bridge.sendJSON(["type": "action_result", "id": id, "ok": true, "message": r.speech]) }
+                else { self.bridge.sendJSON(["type": "action_result", "id": id, "ok": false, "message": "Home Assistant didn't understand that or has no matching device exposed to Assist."]) }
+            }
+        }
+        engine.apply(config.ambient)
+        scheduleAmbientReview()
+    }
+
+    /// A short spoken briefing when you get to a place that has one switched on. Built on the phone from the calendar,
+    /// reminders and the ambient inbox, so it costs nothing and works without the assistant.
+    private func giveArrivalBriefing(_ place: AmbientPlace) async {
+        var parts = ["You're at \(place.name)."]
+        if let digest = await AppleSync.shared.digest(for: Date(), skipWords: config.notes.skipList) {
+            let iso = ISO8601DateFormatter()
+            let upcoming = (digest["agenda"] as? [[String: String]] ?? []).compactMap { e -> (Date, String)? in
+                guard let s = e["start"], let d = iso.date(from: s), d > Date(), d < Date().addingTimeInterval(6 * 3600) else { return nil }
+                return (d, e["title"] ?? "Event")
+            }.prefix(3)
+            if !upcoming.isEmpty { parts.append("Next: " + upcoming.map { "\($0.1) at \($0.0.formatted(date: .omitted, time: .shortened))" }.joined(separator: ", ") + ".") }
+            if let due = digest["due"] as? [String], !due.isEmpty { parts.append("\(due.count) reminder\(due.count == 1 ? "" : "s") due: \(due.prefix(2).joined(separator: ", ")).") }
+        }
+        if let items = await bridge.fetchStaged(), !items.isEmpty { parts.append("\(items.count) thing\(items.count == 1 ? "" : "s") waiting in your ambient inbox.") }
+        announceAmbient(parts.joined(separator: " "))
+    }
+
+    private func handlePlaceCommand(_ command: AmbientCommand.PlaceCommand, heard: String) async {
+        transcript.append(TranscriptMessage(role: .user, text: heard))
+        let engine = AmbientEngine.shared
+        switch command {
+        case .brief(let name, let on):
+            localReply(engine.setBrief(named: name, on: on))
+        case .reminder(let title, let name, let arrive):
+            guard let place = engine.place(named: name) else {
+                localReply("I don't have a place called \(name). Say add my current location as \(name), or add my home to auto ambient, then ask again.")
+                return
+            }
+            let saved = await AppleSync.shared.addPlaceReminder(title: title, placeName: place.name, latitude: place.latitude, longitude: place.longitude, radius: place.radius, arrive: arrive)
+            localReply(saved ? "I'll remind you to \(title.lowercased()) when you \(arrive ? "get to" : "leave") \(place.name)." : "I couldn't add that reminder. Allow Reminders for Agent Vision in iPhone Settings.",
+                       spoken: saved ? "Reminder set." : nil)
+        }
+    }
+
+    private var lastReviewKey = ""
+
+    /// A daily reminder to look through what ambient mode picked up.
+    private func scheduleAmbientReview() {
+        let a = config.ambient
+        let wanted = a.reviewReminder && (a.look || a.listen) && (a.enabled || !a.places.isEmpty)
+        let key = wanted ? "on-\(a.reviewHour)" : "off"
+        guard key != lastReviewKey else { return }
+        lastReviewKey = key
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ["ambient.review"])
+        guard wanted else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Ambient inbox"
+        content.body = "See what ambient mode picked up today and keep what matters."
+        content.threadIdentifier = "ambient"
+        var when = DateComponents()
+        when.hour = a.reviewHour
+        center.add(UNNotificationRequest(identifier: "ambient.review", content: content, trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: true)))
+    }
+
+    /// Hands what you said to ambient listening, only if it passes the "this is your voice" check.
+    private func offerToAmbientListening(_ text: String) {
+        guard config.ambient.listen, AmbientEngine.shared.isListening, !MeetingNotes.shared.isActive else { return }
+        let store = ListeningStore.shared, mic = MicKind.current
+        // Loudness check against your learned level (a close microphone). With no learned level yet, nothing is kept.
+        guard store.profile.userLevel(mic: mic) != nil, let level = speechManager.utteranceLevel(),
+              !store.profile.rejects(level: level, mic: mic, strictness: max(0.5, store.strictness(config.listening))) else { return }
+        AmbientListener.shared.heard(text, place: AmbientEngine.shared.currentPlaceName)
+    }
+
+    private func inboxText() async -> String {
+        guard let items = await bridge.fetchStaged() else { return "I couldn't reach your Mac to read the ambient inbox." }
+        guard !items.isEmpty else { return "Your ambient inbox is empty." }
+        let first = items.prefix(3).map { "\($0.kind): \($0.text)" }.joined(separator: ". ")
+        return "\(items.count) waiting. \(first). Open Settings, Ambient mode to go through them, or say promote all or dismiss all in my ambient inbox."
+    }
+
+    private func decideAllInbox(promote: Bool) async -> String {
+        guard let items = await bridge.fetchStaged() else { return "I couldn't reach your Mac." }
+        guard !items.isEmpty else { return "Your ambient inbox is empty." }
+        var done = 0, skipped = 0
+        for item in items {
+            if promote && item.sensitive { skipped += 1; continue }   // personal items are only ever promoted one by one
+            if await bridge.decideStaged(id: item.id, promote: promote).ok { done += 1 }
+        }
+        let verb = promote ? "Saved \(done) to your vault" : "Dismissed \(done)"
+        return skipped > 0 ? "\(verb). \(skipped) personal item\(skipped == 1 ? "" : "s") left for you to review one at a time." : "\(verb)."
+    }
+
+    /// Automatic changes (arriving somewhere, a time limit running out): spoken when the app is open, a notification otherwise.
+    private func announceAmbient(_ text: String) {
+        guard !MeetingNotes.shared.isActive, !FocusQuiet.isOn else { return }
+        if UIApplication.shared.applicationState == .active {
+            speechManager.speak(text)
+            observeSpeechCompletion()
+        } else {
+            let content = UNMutableNotificationContent()
+            content.title = "Ambient mode"
+            content.body = text
+            content.threadIdentifier = "ambient"
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "ambient.\(UUID().uuidString)", content: content, trigger: nil))
+        }
+    }
+
+    private func handleAmbientCommand(_ command: AmbientCommand, heard: String) async {
+        transcript.append(TranscriptMessage(role: .user, text: heard))
+        let engine = AmbientEngine.shared
+        engine.muteAnnouncements()
+        var reply: String
+        switch command {
+        case .turnOn(let minutes): reply = engine.turnOn(minutes: minutes)
+        case .turnOff: reply = engine.turnOff()
+        case .status: reply = engine.statusText()
+        case .list: reply = engine.listText()
+        case .addHere(let name, let block): reply = Self.describe(await engine.addCurrentLocation(name: name, block: block, source: "voice"), block: block, engine: engine)
+        case .addAddress(let address, let name): reply = Self.describe(await engine.addAddress(address, name: name, block: false, source: "voice"), block: false, engine: engine)
+        case .importHome: reply = await importHomeFromMac()
+        case .remove(let name): reply = engine.remove(named: name)
+        case .clearAll: reply = engine.clearPlaces()
+        case .setLook(let on): reply = engine.setLook(on)
+        case .setListen(let on):
+            reply = engine.setListen(on)
+            if on, ListeningStore.shared.profile.userLevel(mic: MicKind.current) == nil {
+                reply += " I'm still learning how loud you are, so I won't keep anything until you've said \"Hey \(config.wakeWord)\" a few times."
+            }
+        case .inbox: reply = await inboxText()
+        case .inboxPromoteAll: reply = await decideAllInbox(promote: true)
+        case .inboxDismissAll: reply = await decideAllInbox(promote: false)
+        }
+        localReply(reply)
+    }
+
+    private static func describe(_ result: AmbientEngine.PlaceResult, block: Bool, engine: AmbientEngine) -> String {
+        switch result {
+        case .added(let p):
+            var text = block ? "Added \(p.name). Ambient mode will never run within \(Int(p.radius)) metres of here."
+                             : "Added \(p.name). Ambient mode will turn on by itself within \(Int(p.radius)) metres of here."
+            if engine.authorization != .authorizedAlways { text += " So it works with the app closed, set Location to Always for Agent Vision in iPhone Settings." }
+            return text
+        case .exists(let p): return "\(p.name) is already an ambient rule for this spot."
+        case .failed(let message): return message
+        }
+    }
+
+    /// Asks the Mac for the home address on its Contacts card, then turns each into a place rule.
+    private func importHomeFromMac() async -> String {
+        switch await bridge.fetchHomeAddresses() {
+        case .failure(let error): return error.message
+        case .success(let addresses): return await AmbientEngine.shared.importHome(addresses)
+        }
+    }
+
+    /// What the assistant asked for (the server already got your approval on this phone or watch where it matters).
+    private func performAmbient(_ request: [String: Any]) async -> (ok: Bool, message: String) {
+        let engine = AmbientEngine.shared
+        let name = request["name"] as? String
+        let radius = (request["radius"] as? Double) ?? Double(request["radius"] as? Int ?? 150)
+        let block = (request["mode"] as? String) == "block"
+        func place(_ r: AmbientEngine.PlaceResult) -> (Bool, String) {
+            if case .failed(let m) = r { return (false, m) }
+            return (true, Self.describe(r, block: block, engine: engine))
+        }
+        switch request["op"] as? String {
+        case "status": return (true, engine.statusText())
+        case "list": return (true, engine.listText())
+        case "on": return (true, engine.turnOn(minutes: request["minutes"] as? Int))
+        case "off": return (true, engine.turnOff())
+        case "remove": return (true, engine.remove(named: name ?? ""))
+        case "add_here": return place(await engine.addCurrentLocation(name: name, radius: radius, block: block, source: "assistant"))
+        case "add_address": return place(await engine.addAddress(request["address"] as? String ?? "", name: name, radius: radius, block: block, source: "assistant"))
+        case "import_home":
+            let items = (request["addresses"] as? [[String: Any]] ?? []).compactMap { d -> (name: String, address: String)? in
+                guard let a = d["address"] as? String else { return nil }
+                return (d["name"] as? String ?? "Home", a)
+            }
+            let text = await engine.importHome(items)
+            return (!text.hasPrefix("No home"), text)
+        default: return (false, "unknown ambient request")
+        }
+    }
+
     // MARK: - Notes
 
     private func setupNotes() {
@@ -1431,7 +1706,9 @@ extension SessionViewModel {
     func testNotes(quick: String?, meeting: [String]?) async {
         for _ in 0..<60 where !isConnected { try? await Task.sleep(for: .seconds(1)) }
         if let quick { await handleNoteCommand(.quick(quick), heard: quick) }
-        if let said = ProcessInfo.processInfo.environment["VC_SAY"], let command = NoteCommand.parse(said, noteWord: config.notes.noteWord) {
+        if let said = ProcessInfo.processInfo.environment["VC_SAY"], let command = AmbientCommand.parse(said) {
+            await handleAmbientCommand(command, heard: said)
+        } else if let said = ProcessInfo.processInfo.environment["VC_SAY"], let command = NoteCommand.parse(said, noteWord: config.notes.noteWord) {
             await handleNoteCommand(command, heard: said)
         }
         // VC_INTENT_ASK / VC_INTENT_NOTE: what Siri would run, without opening the app (uses the saved settings).

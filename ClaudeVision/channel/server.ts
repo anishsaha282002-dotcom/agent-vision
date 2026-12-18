@@ -26,6 +26,11 @@ import { Notes } from './notes'
 import { MemoryBank } from './memory'
 import { Approvals } from './approvals'
 import { Personal } from './personal'
+import { Camera, parseRequest as parseCameraRequest, type CameraRequest } from './camera'
+import { Ambient, readHomeAddresses } from './ambient'
+import { Staging, vaultHas } from './staging'
+import { DevStatus } from './devstatus'
+import { SealedStore, sealedRecipientFile } from './sealed'
 import { PendingActions, parseAction } from './phone'
 import { Shortcuts } from './shortcuts'
 import { ClaudeActivity, splitThoughts, type Step } from './activity'
@@ -45,6 +50,7 @@ const BIND_HOST = process.env.VISIONCLAUDE_HOST || '0.0.0.0'
 const STATE_DIR = join(homedir(), '.claude', 'channels', 'visionclaude')
 const INBOX_DIR = join(STATE_DIR, 'inbox')    // images from phone
 const OUTBOX_DIR = join(STATE_DIR, 'outbox')  // files from Claude
+const CAPTURES_DIR = join(STATE_DIR, 'captures')  // photos and videos Ava took when asked
 const ENV_FILE = join(STATE_DIR, '.env')
 // Optional: folder where save_reference keeps labeled photos ("this is the floor lamp").
 // The tool only exists when this is set.
@@ -114,6 +120,7 @@ function activity(): Database | null {
 // goes back to the HTTP caller and is NOT broadcast to the glasses app.
 let askWaiter: { id: string; resolve: (text: string) => void; timer: ReturnType<typeof setTimeout> } | null = null
 let lastClaudeId = ''
+let lastDeliverAt = 0
 let claudeBusy = false   // a request has gone to Claude and its spoken answer hasn't come back yet
 // The last message heard from the glasses, waiting for Claude's reply.
 let pendingHeard: { id: string; ts: number; text: string; image: boolean } | null = null
@@ -321,7 +328,7 @@ async function generateTTS(text: string): Promise<string | undefined> {
 function assertAllowedFile(p: string): void {
   let real: string
   try { real = realpathSync(resolve(p)) } catch { throw new Error('file not found') }
-  const roots = [INBOX_DIR, OUTBOX_DIR, REFERENCE_DIR, CAPTURE_PHOTO_DIR, CAPTURE_INBOX_DIR]
+  const roots = [INBOX_DIR, OUTBOX_DIR, CAPTURES_DIR, REFERENCE_DIR, CAPTURE_PHOTO_DIR, CAPTURE_INBOX_DIR]
     .filter(Boolean)
     .map(d => { try { return realpathSync(resolve(d)) } catch { return resolve(d) } })
   const base = (r: string) => r.endsWith(sep) ? r : r + sep
@@ -372,6 +379,10 @@ const mcp = new Server(
       '- Note spatial relationships: "to the left of", "behind the", "on top of".',
       '- Be conversational — the user is wearing glasses or holding a phone, speak naturally.',
       '',
+      'READING AND FILING WHAT THE USER SEES: when they ask you to read, log, file or remember something in front of them (a label, a rack, a whiteboard, a receipt, a serial number):',
+      '  take a glasses photo with the camera tool if there is no fresh image, read every visible word exactly, then file it: facts, numbers and where-things-are with the staging tool (op add, one short line, kind fact or number);',
+      '  to-dos with phone_action (a reminder); thoughts and ideas with save_capture. Then confirm in one short sentence. Never file passwords, codes, card or account numbers you can see.',
+      '',
       'Reply ONLY through the reply tool — your transcript output never reaches the iOS app.',
       'Keep replies concise (1-3 sentences) for voice responses unless asked for detail.',
       `The iOS app connects via WebSocket at ws://localhost:${PORT}/ws.`,
@@ -401,16 +412,74 @@ const approvals = new Approvals({
 // "Say this personal detail aloud?" questions use their own list so they never reach Claude Code as permission verdicts.
 const confirmWaiters = new Map<string, (allowed: boolean) => void>()
 const confirms = new Approvals({ verdict: (id, behavior) => { confirmWaiters.get(id)?.(behavior === 'allow') }, changed: onApprovalChange })
-const askConfirm = (title: string) => new Promise<boolean>(res => {
+const askConfirm = (title: string, tool = 'ava_personal', description = '') => new Promise<boolean>(res => {
   const id = Array.from({ length: 8 }, () => 'abcdefghijkmnopqrstuvwxyz'[Math.floor(Math.random() * 25)]).join('')
   const t = setTimeout(() => { confirmWaiters.delete(id); confirms.cancel(id); res(false) }, 45_000)
   confirmWaiters.set(id, ok => { clearTimeout(t); confirmWaiters.delete(id); res(ok) })
-  confirms.add({ request_id: id, tool_name: 'ava_personal', description: `Ava wants to say "${title.slice(0, 60)}" aloud`, input_preview: '' })
+  confirms.add({ request_id: id, tool_name: tool, description: description || `Ava wants to say "${title.slice(0, 60)}" aloud`, input_preview: '' })
 })
 const resolveApproval = async (id: string, behavior: 'allow' | 'deny', by: string) => (await approvals.resolve(id, behavior, by)) || (await confirms.resolve(id, behavior, by))
 const personal = new Personal({ stateDir: STATE_DIR, confirm: askConfirm, log })
 const pendingActions = new PendingActions()
+const camera = new Camera({
+  dir: CAPTURES_DIR,
+  confirm: question => askConfirm(question, 'ava_camera', question),
+  askPhone: async (req: CameraRequest, id: string) => {
+    if (clients.size === 0) return { ok: false, message: 'no phone is connected right now' }
+    const result = pendingActions.wait(id, (req.kind === 'video' ? req.seconds + 40 : 40) * 1000)
+    broadcast({ type: 'camera', id, request: req })
+    return await result
+  },
+  newId: nextId,
+  log,
+})
+const ambient = new Ambient({
+  dir: STATE_DIR,
+  confirm: question => askConfirm(question, 'ava_ambient', question),
+  askPhone: async (req, id) => {
+    if (clients.size === 0) return { ok: false, message: 'no phone is connected right now' }
+    const result = pendingActions.wait(id, req.op === 'import_home' ? 90_000 : 25_000)
+    broadcast({ type: 'ambient', id, request: req })
+    return await result
+  },
+  newId: nextId,
+  // An automatic glance never interrupts: it is dropped while a real request is being answered or just came in.
+  deliver: (path, text) => {
+    if (claudeBusy && Date.now() - lastDeliverAt < 120_000) return false
+    if (pendingHeard && Date.now() - pendingHeard.ts < 20_000) return false
+    const id = nextId()
+    lastClaudeId = id
+    lastImagePath = path; lastImageAt = Date.now()
+    void mcp.notification({
+      method: 'notifications/claude/channel',
+      params: { content: text, meta: { chat_id: 'ambient', message_id: id, user: 'phone', source: 'ambient', ts: new Date().toISOString(), file_path: path } },
+    })
+    log(`👁 ambient glance → Claude`)
+    return true
+  },
+  readHome: readHomeAddresses,
+  log,
+})
+// Short-term memories from ambient mode wait in their own small vault until they are checked.
+const STAGING_DIR = process.env.VISIONCLAUDE_STAGING_DIR && process.env.VISIONCLAUDE_STAGING_DIR.startsWith(homedir() + '/') ? process.env.VISIONCLAUDE_STAGING_DIR : join(STATE_DIR, 'staging-vault')
+const sealedStore = new SealedStore({ dir: STAGING_DIR, recipientFile: sealedRecipientFile(STATE_DIR), log })
+const staging = new Staging({
+  dir: STAGING_DIR,
+  sealed: sealedStore,
+  toVault: item => notes.memory(item),
+  inVault: key => vaultHas(notes.dir, key),
+  reminder: async title => {
+    if (clients.size === 0) return false
+    const id = nextId()
+    const result = pendingActions.wait(id, 20_000)
+    broadcast({ type: 'action', id, action: { kind: 'reminder', title: title.slice(0, 120) } })
+    return (await result).ok
+  },
+  log,
+})
+setInterval(() => { void staging.sweep().catch(e => log(`staging sweep failed: ${e}`)) }, 5 * 60_000)
 const shortcuts = new Shortcuts(STATE_DIR)
+const devStatus = new DevStatus({ stateDir: STATE_DIR, log })
 mcp.setNotificationHandler(PermissionRequestSchema, async ({ params }) => { approvals.add(params) })
 
 // ── Tools: reply + reply_with_voice ─────────────────────────────────────────
@@ -454,6 +523,66 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           minutes: { type: 'number', description: 'Event length, default 60' },
         },
         required: ['kind'],
+      },
+    },
+    {
+      name: 'camera',
+      description: 'Take a photo or record a short video when the user asks, with the glasses ("glasses"), the iPhone ("phone"), this Mac ("mac") or a Home Assistant camera ("home", name it in camera, e.g. "front door"). The user is asked to approve every capture on their phone or watch first, so just call it when they ask. A photo comes back as a file you can Read. A video is only saved and its path returned; you cannot watch it. The phone camera only works while the app is open on screen. Do not use it on your own.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', enum: ['glasses', 'phone', 'mac', 'home'] },
+          kind: { type: 'string', enum: ['photo', 'video'] },
+          seconds: { type: 'number', description: 'Video length, 2 to 60, default 10' },
+          camera: { type: 'string', description: 'Which camera, when there is more than one: a Home Assistant name like "front door", or part of a Mac camera name' },
+        },
+        required: ['source', 'kind'],
+      },
+    },
+    {
+      name: 'home',
+      description: 'Control the smart home with one plain sentence, like "turn off the desk lamp" or "movie scene", by handing it to Home Assistant on the user\'s phone. Only devices the user exposed to Home Assistant respond. Anything touching locks, doors, garage, gates or alarms asks the user to approve on their phone or watch first, and unlocking and disarming are refused (the user does those themselves). Say what Home Assistant answered.',
+      inputSchema: { type: 'object', properties: { say: { type: 'string', description: 'The command, as a short sentence' } }, required: ['say'] },
+    },
+    {
+      name: 'dev_status',
+      description: 'Run one of the user\'s read-only status checks by name (git status, open pull requests, build state, disk space) and read the result aloud. Call it with no name to list the checks. You can only pick from the list the user set up; you cannot run other commands.',
+      inputSchema: { type: 'object', properties: { check: { type: 'string', description: 'The check name; leave empty to list them' } } },
+    },
+    {
+      name: 'staging',
+      description: 'The ambient inbox: short-term memories waiting to be checked before they reach the real vault. Ops: add (save something worth remembering that you noticed, e.g. from an ambient picture: one short line in text, a kind of decision|todo|fact|idea|person|number|observation, and a confidence 0 to 1; do this quietly, do not announce it), list (what is waiting), promote (move one waiting item, by id, into the vault; the user approves on their phone first), dismiss (drop one by id). Never try to save passwords, card or bank details, or private matters yourself: if you do, they are not kept (credentials) or are sealed so only the user can read them. find_sealed lists sealed notes by category, date, place or tag so you can tell the user where to look; you can never read them, and you should point the user to the reveal command it prints instead of trying.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          op: { type: 'string', enum: ['add', 'list', 'promote', 'dismiss', 'find_sealed'] },
+          category: { type: 'string', enum: ['credential', 'health', 'legal', 'money', 'family', 'personal'], description: 'For find_sealed' },
+          since: { type: 'string', description: 'For find_sealed: a date like 2026-12-01' },
+          place: { type: 'string', description: 'For find_sealed' },
+          tag: { type: 'string', description: 'For find_sealed' },
+          keyword: { type: 'string', description: 'For find_sealed: a word or two the sealed note contained, e.g. "lease". Matched by keyed hash, so the words themselves are never stored.' },
+          text: { type: 'string' },
+          kind: { type: 'string', enum: ['decision', 'todo', 'fact', 'idea', 'person', 'number', 'observation'] },
+          confidence: { type: 'number' },
+          id: { type: 'string', description: 'For promote and dismiss' },
+        },
+        required: ['op'],
+      },
+    },
+    {
+      name: 'ambient',
+      description: 'Control ambient mode: while it is on, the glasses send an automatic picture every so often (only when the scene changed) and you look at each one and say something ONLY if it clearly matters. Ops: status, on (optional minutes), off, list (shows the rules), add_here (turn it on by itself at the phone\'s current location; name it in name; mode "block" means never run here), add_address (same, for a street address in address), remove (a place rule, by name), import_home (read the home address from the Contacts card on this Mac and add it as an automatic place), watch / unwatch (a thing to watch for in the pictures, in name). Turning it on or adding an automatic place is approved on the phone or watch first. The user normally says "turn on ambient mode" directly to the app, so use this when they ask you in conversation. Never turn it on by yourself.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          op: { type: 'string', enum: ['status', 'on', 'off', 'list', 'add_here', 'add_address', 'remove', 'import_home', 'watch', 'unwatch'] },
+          name: { type: 'string', description: 'Place name ("Home", "Garage") or the thing to watch for' },
+          address: { type: 'string' },
+          radius: { type: 'number', description: 'Metres, 50 to 1000, default 150' },
+          mode: { type: 'string', enum: ['on', 'block'] },
+          minutes: { type: 'number', description: 'For on: switch itself off after this many minutes' },
+        },
+        required: ['op'],
       },
     },
     ...(personal.enabled() ? [{
@@ -539,6 +668,50 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const r = await result
         log(`📲 phone action ${action.kind}: ${r.ok ? 'done' : r.message}`)
         return { content: [{ type: 'text', text: r.ok ? `Done: ${r.message}` : `Not done: ${r.message}` }] }
+      }
+      case 'home': {
+        const say = String(args.say ?? '').replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+        if (!say) throw new Error('say what to do')
+        if (/\b(unlock|disarm|deactivate (?:the )?alarm|disable (?:the )?alarm)\b/i.test(say)) return { content: [{ type: 'text', text: 'Not done: unlocking and disarming can only be done by the user directly.' }] }
+        if (clients.size === 0) throw new Error('no phone is connected right now')
+        if (/\b(lock|door|garage|gate|alarm|arm|open|close|camera|window)\b/i.test(say) && !(await askConfirm('Control the home?', 'ava_home', `Ava wants to tell Home Assistant: "${say}"`))) {
+          return { content: [{ type: 'text', text: 'Not done: the user did not approve it on their phone or watch.' }] }
+        }
+        const id = nextId()
+        const result = pendingActions.wait(id, 15_000)
+        broadcast({ type: 'home', id, say })
+        const r = await result
+        log(`🏠 home: ${r.ok ? 'done' : r.message}`)
+        return { content: [{ type: 'text', text: r.ok ? `Home Assistant said: ${r.message}` : `Not done: ${r.message}` }] }
+      }
+      case 'dev_status': {
+        const name = String(args.check ?? '').trim()
+        return { content: [{ type: 'text', text: name ? await devStatus.run(name) : devStatus.list() }] }
+      }
+      case 'staging': {
+        const op = String(args.op ?? '')
+        if (op === 'list') return { content: [{ type: 'text', text: staging.summary() }] }
+        if (op === 'find_sealed') return { content: [{ type: 'text', text: sealedStore.describe(sealedStore.find({ category: args.category as string | undefined, since: args.since as string | undefined, place: args.place as string | undefined, tag: args.tag as string | undefined, keyword: args.keyword as string | undefined })) }] }
+        if (op === 'add') {
+          const r = await staging.add('vision', [{ kind: args.kind, text: args.text, confidence: args.confidence }], ambient.state.active ? ambient.state.reason.replace(/^at /, '') : undefined)
+          return { content: [{ type: 'text', text: r.added ? 'Saved to the ambient inbox.' : r.sealed ? 'That was private, so it was sealed: only the user can read it. You cannot.' : `Not saved: ${r.skipped.join(', ') || 'nothing to save'}.` }] }
+        }
+        if (op === 'dismiss') return { content: [{ type: 'text', text: await staging.decide(String(args.id ?? ''), 'dismiss', 'assistant') }] }
+        if (op === 'promote') {
+          const item = staging.find(String(args.id ?? ''))
+          if (!item || item.status !== 'pending') return { content: [{ type: 'text', text: 'Not done: no waiting item has that id.' }] }
+          if (!(await askConfirm('Save to your vault?', 'ava_staging', `Ava wants to save this to your real vault: "${item.text.slice(0, 120)}"`))) return { content: [{ type: 'text', text: 'Not done: the user did not approve it on their phone or watch.' }] }
+          return { content: [{ type: 'text', text: await staging.decide(item.id, 'promote', 'assistant') }] }
+        }
+        throw new Error('op must be add, list, promote, dismiss or find_sealed')
+      }
+      case 'ambient': {
+        return { content: [{ type: 'text', text: await ambient.run(args) }] }
+      }
+      case 'camera': {
+        const text = await camera.capture(args)
+        if (camera.lastPhoto && text.includes(camera.lastPhoto)) { lastImagePath = camera.lastPhoto; lastImageAt = Date.now() }
+        return { content: [{ type: 'text', text }] }
       }
       case 'personal_info': {
         if (!personal.enabled()) throw new Error('personal details are not set up')
@@ -716,6 +889,7 @@ function deliver(
   }
   lastClaudeId = id
   claudeBusy = true
+  lastDeliverAt = Date.now()
   const listing = files.length
     ? `\n[Attached by the user, open them by path: ${files.map(f => `"${f.name}" at ${f.path}`).join('; ')}]`
     : ''
@@ -830,7 +1004,7 @@ Bun.serve({
     }
 
     // ── Auth-protected endpoints ────────────────────────────────────────
-    if (['/upload', '/message', '/ask', '/files/'].some(p => url.pathname.startsWith(p)) && !checkAuth(req)) {
+    if (['/upload', '/camera-result', '/ambient-frame', '/ambient-home', '/staging', '/message', '/ask', '/files/'].some(p => url.pathname.startsWith(p)) && !checkAuth(req)) {
       return unauthorized()
     }
 
@@ -858,6 +1032,73 @@ Bun.serve({
 
         deliver(id, text, source, saved)
         return new Response(null, { status: 204 })
+      })()
+    }
+
+    // ── The phone asks for the home address on this Mac's Contacts card (it asked by voice, so no extra approval) ──
+    if (url.pathname === '/ambient-home' && req.method === 'POST') {
+      return (async () => {
+        try {
+          const addresses = await readHomeAddresses()
+          log(`👁 ambient: ${addresses.length} home address(es) read from Contacts for the phone`)
+          return Response.json({ addresses })
+        } catch (e) {
+          return Response.json({ error: e instanceof Error ? e.message : 'could not read Contacts' }, { status: 502 })
+        }
+      })()
+    }
+
+    // ── Ambient inbox: short-term memories from the phone, and your review of them ──
+    if (url.pathname === '/staging/add' && req.method === 'POST') {
+      return (async () => {
+        const body = await req.json().catch(() => ({})) as { source?: string; place?: string; items?: unknown[] }
+        if (!ambient.acceptsMemories()) return Response.json({ error: 'ambient mode is off' }, { status: 409 })
+        const r = await staging.add('audio', (Array.isArray(body.items) ? body.items : []) as never[], body.place)
+        void staging.sweep().catch(() => {})
+        return Response.json(r)
+      })()
+    }
+    if (url.pathname === '/staging/pending' && req.method === 'GET') {
+      return Response.json({ items: staging.pending().map(i => ({ id: i.id, text: i.text, kind: i.kind, source: i.source, ts: i.ts, place: i.place, confidence: i.confidence, sensitivity: i.sensitivity, expires: i.expires })) })
+    }
+    if (url.pathname === '/staging/decide' && req.method === 'POST') {
+      return (async () => {
+        const body = await req.json().catch(() => ({})) as { id?: string; action?: string }
+        if (body.action !== 'promote' && body.action !== 'dismiss') return Response.json({ error: 'action must be promote or dismiss' }, { status: 400 })
+        const text = await staging.decide(String(body.id ?? ''), body.action, 'you')
+        return Response.json({ ok: text.startsWith('Done'), message: text })
+      })()
+    }
+
+    // ── An automatic glance from the glasses while ambient mode is on ───
+    if (url.pathname === '/ambient-frame' && req.method === 'POST') {
+      return (async () => {
+        const form = await req.formData()
+        const file = form.get('file')
+        if (!(file instanceof File) || file.size === 0) return Response.json({ error: 'no file' }, { status: 400 })
+        const r = await ambient.glance(new Uint8Array(await file.arrayBuffer()))
+        return Response.json(r)
+      })()
+    }
+
+    // ── A photo or video the app captured because Ava asked ────────────
+    if (url.pathname === '/camera-result' && req.method === 'POST') {
+      return (async () => {
+        const form = await req.formData()
+        const id = String(form.get('id') ?? '')
+        const file = form.get('file')
+        if (!camera.waitingFor(id)) return Response.json({ error: 'no camera request is waiting for that file' }, { status: 404 })
+        if (!(file instanceof File) || file.size === 0) return Response.json({ error: 'no file' }, { status: 400 })
+        if (file.size > 200_000_000) return Response.json({ error: 'file too large' }, { status: 413 })
+        try {
+          const ext = (extname(file.name).toLowerCase().replace('.', '')) || ''
+          const path = await camera.accept(id, new Uint8Array(await file.arrayBuffer()), ext)
+          pendingActions.answer(id, true, path)
+          return new Response(null, { status: 204 })
+        } catch (e) {
+          pendingActions.answer(id, false, e instanceof Error ? e.message : 'could not save the capture')
+          return Response.json({ error: 'could not save' }, { status: 500 })
+        }
       })()
     }
 
@@ -1158,6 +1399,10 @@ Bun.serve({
         if ((msg as { type?: string }).type === 'action_result') {
           const m = msg as { id?: string; ok?: boolean; message?: string }
           pendingActions.answer(String(m.id ?? ''), m.ok === true, String(m.message ?? ''))
+          return
+        }
+        if ((msg as { type?: string }).type === 'ambient_state') {
+          ambient.setState(msg as unknown as Record<string, unknown>)
           return
         }
         if ((msg as { type?: string }).type === 'approval') {

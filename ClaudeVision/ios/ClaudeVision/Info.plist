@@ -99,6 +99,10 @@
 	<string>VisionClaude needs camera access to capture frames for Claude's visual analysis.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>VisionClaude connects to the Claude Gateway server on your local network.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Agent Vision uses your location to save places (like home) where ambient mode turns on by itself. Your position stays on this phone.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Agent Vision uses your location in the background to switch ambient mode on and off when you arrive at or leave a place you saved. Your position stays on this phone.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>VisionClaude needs microphone access for voice conversations with Claude.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

@@ -5,6 +5,8 @@ export type PhoneAction =
   | { kind: 'reminder'; title: string; due?: string }
   | { kind: 'event'; title: string; start: string; minutes: number }
   | { kind: 'note'; text: string }
+  | { kind: 'timer'; seconds: number; label: string }
+  | { kind: 'navigate'; destination: string }
 
 const cap = (v: unknown, n: number) => String(v ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, n)
 const iso = (v: unknown): string | undefined => {
@@ -39,7 +41,17 @@ export function parseAction(args: Record<string, unknown>): PhoneAction {
     if (!text) throw new Error('a note needs text')
     return { kind, text }
   }
-  throw new Error('kind must be notify, reminder, event or note')
+  if (kind === 'timer') {
+    const seconds = Math.round(Number(args.seconds))
+    if (!Number.isFinite(seconds) || seconds < 5 || seconds > 86_400) throw new Error('a timer needs seconds between 5 and 86400')
+    return { kind, seconds, label: cap(args.label, 60) || 'Timer' }
+  }
+  if (kind === 'navigate') {
+    const destination = cap(args.destination, 160)
+    if (!destination) throw new Error('navigate needs a destination')
+    return { kind, destination }
+  }
+  throw new Error('kind must be notify, reminder, event, note, timer or navigate')
 }
 
 /** Waits for the phone's answer to an action. */
@@ -56,7 +68,7 @@ export class PendingActions {
   answer(id: string, ok: boolean, message: string): boolean {
     const w = this.waiting.get(id)
     if (!w) return false
-    w({ ok, message: cap(message, 200) })
+    w({ ok, message: cap(message, 600) })
     return true
   }
 }
