@@ -1,11 +1,15 @@
 import Foundation
 import WatchConnectivity
 import WatchKit
+import UserNotifications
 
 /// The watch's side. It shows the permission requests (from the phone, or straight from the Mac when the watch can
 /// reach it on Wi-Fi or cellular) and sends the answer by the fastest way it has.
 @MainActor
 final class WatchModel: NSObject, ObservableObject, WCSessionDelegate {
+    /// One model for the whole process, so a background launch (a new approval arriving while the watch app is closed) uses the same one.
+    static let shared = WatchModel()
+    private var started = false
     enum Link { case direct, phone, none }
 
     @Published var approvals: [Approval] = []
@@ -22,6 +26,9 @@ final class WatchModel: NSObject, ObservableObject, WCSessionDelegate {
     private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
 
     func start() {
+        guard !started else { return }
+        started = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         let d = UserDefaults.standard
         hosts = d.stringArray(forKey: "hosts") ?? []
         port = d.integer(forKey: "port") == 0 ? 18790 : d.integer(forKey: "port")
@@ -69,9 +76,33 @@ final class WatchModel: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     private func setApprovals(_ list: [Approval]) {
-        let fresh = list.contains { n in !approvals.contains { $0.id == n.id } }
+        let before = Set(approvals.map(\.id))
         approvals = list.filter { !$0.isExpired }
-        if fresh && !approvals.isEmpty { WKInterfaceDevice.current().play(.notification) }
+        let new = approvals.filter { !before.contains($0.id) }
+        if !new.isEmpty {
+            if WKApplication.shared().applicationState == .active {
+                WKInterfaceDevice.current().play(.notification)
+            } else {
+                // The watch app is not open (you are on the phone or doing something else): raise a notification so the wrist taps anyway.
+                for a in new { notify(a) }
+            }
+        }
+        // Answered elsewhere (phone, Mac) or expired: take the notification away.
+        let live = Set(approvals.map { "approval.\($0.id)" })
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+            let stale = delivered.map(\.request.identifier).filter { $0.hasPrefix("approval.") && !live.contains($0) }
+            if !stale.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: stale) }
+        }
+    }
+
+    private func notify(_ a: Approval) {
+        let content = UNMutableNotificationContent()
+        content.title = a.title
+        content.body = a.detail.isEmpty ? a.summary : String(a.detail.prefix(120))
+        content.sound = .default
+        content.threadIdentifier = "approvals"
+        content.interruptionLevel = .timeSensitive
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "approval.\(a.id)", content: content, trigger: nil))
     }
 
     // MARK: Actions
