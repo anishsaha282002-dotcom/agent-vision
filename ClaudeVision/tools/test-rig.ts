@@ -54,7 +54,7 @@ if (!process.env.GEMINI_API_KEY) {
 
 const server = spawn('bun', ['run', join(import.meta.dir, '..', 'channel', 'server.ts')], {
   env: { ...process.env, ...geminiEnv, HOME: home, VISIONCLAUDE_PORT: port, VISIONCLAUDE_HOST: '127.0.0.1',
-    VISIONCLAUDE_SESSION_DIR: session, VISIONCLAUDE_NO_BROWSER: '1',
+    VISIONCLAUDE_SESSION_DIR: session, VISIONCLAUDE_NO_BROWSER: '1', VISIONCLAUDE_WATCHDOG_FAST: process.env.VISIONCLAUDE_WATCHDOG_FAST ?? '',
     CODEX_AUTH_FILE: process.env.CODEX_AUTH_FILE ?? join(homedir(), '.codex', 'auth.json') },
   stdio: ['pipe', 'pipe', 'pipe'],
 })
@@ -83,7 +83,22 @@ server.stdout!.on('data', (chunk) => {
     const { content, meta } = msg.params
     const said = String(content).split('\n')[0]
     log('got ←', JSON.stringify(content), `(${meta.source})`)
-    if (/personal-test/i.test(String(content))) {
+    if (/^\[System update/.test(String(content))) {
+      log('context note received; staying silent')
+    } else if (/^\[System note/.test(String(content))) {
+      // The server's watchdog woke Claude because an answer was owed.
+      setTimeout(() => reply('Sorry for the wait. Here is the answer.', meta.message_id), 300)
+    } else if (/^\[Follow-up you scheduled/.test(String(content))) {
+      setTimeout(() => reply('Following up: ' + String(content).split('\n')[0].slice(40, 100), meta.message_id), 300)
+    } else if (/hold-test/i.test(String(content))) {
+      // Plays Claude saying "hold on" and then going quiet (the watchdog must wake it).
+      setTimeout(() => reply('Hold on a second.', meta.message_id), 400)
+    } else if (/followup-test/i.test(String(content))) {
+      // Plays Claude scheduling its own follow-up ("followup-test <seconds> <note>").
+      const [secs = '10', ...note] = (String(content).split(/followup-test/i)[1] ?? '').trim().split(/\s+/)
+      send({ id: ++nextId, method: 'tools/call', params: { name: 'followup', arguments: { seconds: Number(secs), note: note.join(' ') || 'check back' } } })
+      setTimeout(() => reply('Okay, I will report back.', meta.message_id), 500)
+    } else if (/personal-test/i.test(String(content))) {
       // Plays Claude looking up an approved personal detail ("personal-test <topic>").
       send({ id: ++nextId, method: 'tools/call', params: { name: 'personal_info', arguments: { topic: String(content).split(/personal-test/i)[1]?.trim() ?? '' } } })
       setTimeout(() => reply('Looked it up.', meta.message_id), 500)
