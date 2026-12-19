@@ -217,7 +217,7 @@ final class AmbientEngine: NSObject, ObservableObject, CLLocationManagerDelegate
     func addCurrentLocation(name: String?, radius: Double = 150, block: Bool, source: String) async -> PlaceResult {
         guard settings.places.count < AmbientSettings.maxPlaces else { return .failed("You already have \(AmbientSettings.maxPlaces) place rules, the most iOS allows. Remove one first.") }
         guard await ensureAuthorized() else { return .failed("Allow Location for Agent Vision in iPhone Settings, then try again.") }
-        guard let here = await currentLocation() else { return .failed("I couldn't get your location. Check that Location is on and try again.") }
+        guard let here = await currentLocation() else { return .failed("I couldn't get your location. Location may be set to only While Using the app. Set it to Always for VisionClaude in Settings, then try again.") }
         let label = (name?.isEmpty == false ? name : await placeName(here)) ?? "Place \(settings.places.count + 1)"
         return add(AmbientPlace(name: label, latitude: here.coordinate.latitude, longitude: here.coordinate.longitude,
                                 radius: max(50, min(1000, radius)), mode: block ? "block" : "on", source: source))
@@ -401,6 +401,7 @@ final class AmbientEngine: NSObject, ObservableObject, CLLocationManagerDelegate
     }
     nonisolated func locationManager(_ manager: CLLocationManager, didDetermineState state: CLRegionState, for region: CLRegion) {
         Task { @MainActor in
+            guard state != .unknown else { return }   // "still working it out" is not "left"
             if state == .inside { self.inside.insert(region.identifier) } else { self.inside.remove(region.identifier) }
             self.refresh(announceChange: true)
         }

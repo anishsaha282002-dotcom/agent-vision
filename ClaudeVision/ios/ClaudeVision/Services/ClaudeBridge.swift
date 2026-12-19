@@ -18,6 +18,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
     // Callbacks
     var onReply: ((String, String?) -> Void)?    // (text, audioURL?)
+    var onNotice: ((String) -> Void)?            // a short spoken status that is not the answer ("waiting for your okay")
     var onStatus: ((String) -> Void)?
     var onThinking: ((String) -> Void)?
     var onStep: ((String, String, String?) -> Void)?   // kind, title, detail
@@ -294,6 +295,7 @@ class ClaudeBridge: NSObject, ObservableObject, URLSessionWebSocketDelegate {
 
             case "reply":
                 let replyText = json["text"] as? String ?? ""
+                if json["status"] as? Bool == true { self.onNotice?(replyText); break }
                 let audioUrl = json["audio_url"] as? String
                 let fullAudioUrl: String?
                 if let audioPath = audioUrl {

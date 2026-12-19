@@ -404,6 +404,16 @@ class SessionViewModel: ObservableObject {
             }
         }
 
+        // A short status from the Mac ("Ava wants to take a photo. Say approve..."): spoken or shown, but it is not the answer,
+        // so it must not end the request, the background task or the listening state.
+        bridge.onNotice = { [weak self] text in
+            Task { @MainActor [weak self] in
+                guard let self, !text.isEmpty else { return }
+                if UIApplication.shared.applicationState != .active { BackgroundKeeper.shared.notifyReply(text) }
+                if !self.speechManager.isSpeaking { self.speechManager.speak(text) }
+            }
+        }
+
         bridge.onReply = { [weak self] rawText, audioUrl in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1246,7 +1256,10 @@ class SessionViewModel: ObservableObject {
         engine.announce = { [weak self] text in self?.announceAmbient(text) }
         engine.captureFrame = { [weak self] in
             guard let self, self.activeFrameSource == .rayBan, self.frameSourceStatus.isConnected else { return nil }
-            return await self.rayBanManager.captureFrame(timeout: 10)
+            let frame = await self.rayBanManager.captureFrame(timeout: 10, allowStale: false)
+            // A glance every half minute must not keep the glasses camera streaming all night: turn it off between looks.
+            if !self.rayBanManager.keepCameraOn, !self.isProcessing, self.state != .thinking { self.rayBanManager.stopCamera() }
+            return frame
         }
         engine.isBusy = { [weak self] in
             guard let self else { return true }

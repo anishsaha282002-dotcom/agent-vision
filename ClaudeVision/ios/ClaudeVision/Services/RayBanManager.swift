@@ -475,7 +475,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
     }
 
     /// Turn the camera on (if needed) and return a fresh frame, or nil if none arrives in time.
-    func captureFrame(timeout: TimeInterval = 6) async -> Data? {
+    /// `allowStale: false` returns nil when no new picture arrives, instead of the last one the camera saw (for requests that promise a fresh photo).
+    func captureFrame(timeout: TimeInterval = 6, allowStale: Bool = true) async -> Data? {
         // Never await the start itself: its permission check can hang while the phone is locked.
         if camera == nil && cameraStarting && Date().timeIntervalSince(cameraStartBegan) > 10 {
             print("[RayBan] Last camera start hung for over 10 s; trying again")
@@ -496,7 +497,7 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
         print("[RayBan] No frame within \(timeout)s (camera \(camera == nil ? "never started" : "started, \(framesSinceStart) frames"), starting: \(cameraStarting), app \(UIApplication.shared.applicationState == .background ? "in background" : "in foreground"))")
         keepCameraAlive()
-        return latestFrame
+        return allowStale ? latestFrame : nil
     }
 
     /// Restart the idle countdown; the camera turns off after a quiet stretch to save battery.

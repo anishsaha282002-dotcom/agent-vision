@@ -30,14 +30,14 @@ enum CameraRequests {
     // MARK: Glasses
 
     private static func glassesPhoto(_ glasses: RayBanManager) async -> Result {
-        guard let jpeg = await glasses.captureFrame(timeout: 10) else {
+        guard let jpeg = await glasses.captureFrame(timeout: 10, allowStale: false) else {
             return Result(ok: false, message: "The glasses camera did not send a picture. Check they are on and connected.")
         }
         return Result(ok: true, message: "photo", file: jpeg)
     }
 
     private static func glassesVideo(_ glasses: RayBanManager, seconds: Int, keepOn: Bool) async -> Result {
-        guard await glasses.captureFrame(timeout: 10) != nil else {
+        guard await glasses.captureFrame(timeout: 10, allowStale: false) != nil else {
             return Result(ok: false, message: "The glasses camera did not start. Check they are on and connected.")
         }
         glasses.keepCameraOn = true
@@ -145,6 +145,8 @@ final class PhoneCapture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFile
     private func go(kind: String, seconds: Int) async -> CameraRequests.Result {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
               let input = try? AVCaptureDeviceInput(device: device) else { return .init(ok: false, message: "This phone has no usable camera.") }
+        // Adding a microphone must not let this session take over the shared audio route (the glasses' Bluetooth mic).
+        session.automaticallyConfiguresApplicationAudioSession = false
         session.beginConfiguration()
         session.sessionPreset = kind == "photo" ? .photo : .high
         if session.canAddInput(input) { session.addInput(input) }
@@ -159,6 +161,9 @@ final class PhoneCapture: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureFile
         defer { session.stopRunning() }
         try? await Task.sleep(for: .milliseconds(900))  // let exposure settle
 
+        guard (kind == "photo" ? photoOutput.connection(with: .video) : movieOutput.connection(with: .video))?.isActive == true else {
+            return .init(ok: false, message: "The phone camera is not available right now (another app may be using it).")
+        }
         if kind == "photo" {
             let data: Data? = await withCheckedContinuation { c in
                 photoContinuation = c

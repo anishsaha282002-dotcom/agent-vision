@@ -132,7 +132,7 @@ export class Ambient {
     try { req = parseAmbientRequest(args) } catch (e) { return `Not done: ${(e as Error).message}` }
 
     if (req.op === 'watch') {
-      if (!(await this.o.confirm(describeAmbient(req)))) return 'Not done: the user did not approve it on their phone or watch.'
+      if (!(await this.o.confirm(describeAmbient(req)))) return 'Not done: no approval came from the phone or watch (declined or not answered in time). Tell the user and offer to try again.'
       const w = req.name!
       if (!this.watch.some(x => x.toLowerCase() === w.toLowerCase())) this.watch.push(w)
       this.watch = this.watch.slice(-20)
@@ -147,7 +147,7 @@ export class Ambient {
     }
 
     if (needsApproval(req) && !(await this.o.confirm(describeAmbient(req)))) {
-      return 'Not done: the user did not approve it on their phone or watch.'
+      return 'Not done: no approval came from the phone or watch (declined or not answered in time). Tell the user and offer to try again.'
     }
 
     let addresses: HomeAddress[] | undefined

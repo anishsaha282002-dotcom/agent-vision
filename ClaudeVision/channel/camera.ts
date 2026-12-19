@@ -104,7 +104,7 @@ export class Camera {
     this.o.log(`🎥 camera request: ${req.source} ${req.kind}${req.camera ? ` "${req.camera}"` : ''}`)
     if (!(await this.o.confirm(describeRequest(req)))) {
       this.o.log('🎥 camera request: not approved')
-      return 'Not done: the user did not approve it on their phone or watch.'
+      return 'Not done: no approval came from the phone or watch (declined or not answered in time). Tell the user and offer to try again.'
     }
     const path = req.source === 'mac' ? await this.captureMac(req) : await this.captureViaPhone(req)
     if (!path.startsWith('/')) return `Not done: ${path}`
@@ -112,7 +112,7 @@ export class Camera {
     this.o.log(`🎥 camera saved ${path.split('/').pop()}`)
     return req.kind === 'photo'
       ? `Done: photo saved at ${path}. Read that file to look at it.`
-      : `Done: ${req.seconds}-second video saved at ${path}. You cannot watch video; tell the user where it is, or attach it with reply files if they want it sent.`
+      : `Done: ${req.seconds}-second video saved at ${path}. You cannot watch video. Tell the user it is saved on the Mac (never read the file path aloud), or attach it with reply files if they want it sent.`
   }
 
   private async captureViaPhone(req: CameraRequest): Promise<string> {
