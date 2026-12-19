@@ -152,7 +152,13 @@ export class Staging {
   }
 
   /** Expires old items, then moves the safe, confident ones on. Call every few minutes. */
+  private sweeping = false
   async sweep(): Promise<{ expired: number; promoted: number }> {
+    if (this.sweeping) return { expired: 0, promoted: 0 }   // two sweeps at once would promote the same item twice
+    this.sweeping = true
+    try { return await this.sweepOnce() } finally { this.sweeping = false }
+  }
+  private async sweepOnce(): Promise<{ expired: number; promoted: number }> {
     const t = this.now()
     let expired = 0, promoted = 0
     this.o.sealed?.sweep()

@@ -14,6 +14,8 @@ struct ClaudeVisionApp: App {
         ApprovalCenter.registerCategories()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .timeSensitive]) { _, _ in }
         Task { @MainActor in WatchLink.shared.start() }
+        // iOS can relaunch the app in the background for a geofence event; the engine must exist then, before any screen is built.
+        Task { @MainActor in AmbientEngine.shared.apply(ClaudeConfig.load().ambient) }
         print("[App] ==== launch iOS \(UIDevice.current.systemVersion) \(UIDevice.current.model) ====")
         do {
             try Wearables.configure()

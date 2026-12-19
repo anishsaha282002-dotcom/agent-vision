@@ -252,7 +252,7 @@ function unauthorized(): Response {
 
 // ── Types ───────────────────────────────────────────────────────────────────
 type WireOut =
-  | { type: 'reply'; id: string; text: string; audio_url?: string }
+  | { type: 'reply'; id: string; text: string; audio_url?: string; status?: boolean }
   | { type: 'status'; status: string }
   | { type: 'thinking'; text: string }
   | { type: 'step'; id: string; kind: string; title: string; detail?: string }
@@ -278,7 +278,7 @@ function broadcast(m: WireOut): number {
   let sent = 0
   for (const ws of clients) if (ws.readyState === 1) { ws.send(data); sent++ }
   // A spoken reply that nobody received (the phone was between connections) waits for the next connect instead of vanishing.
-  if (sent === 0 && m.type === 'reply') { outbox.add(data); log(`📮 reply queued (no phone connected): ${m.text.slice(0, 50)}`) }
+  if (sent === 0 && m.type === 'reply' && !m.status) { outbox.add(data); log(`📮 reply queued (no phone connected): ${m.text.slice(0, 50)}`) }
   return sent
 }
 
@@ -289,13 +289,24 @@ const clientFeatures = new Map<ServerWebSocket<unknown>, { features: Set<string>
 const phoneHas = (feature: string) => [...clientFeatures.values()].some(c => c.features.has(feature))
 let toolsInFlight = 0   // tool calls other than reply that are still running (an approval wait, a camera capture)
 const fastWatch = process.env.VISIONCLAUDE_WATCHDOG_FAST === '1'   // tests only
-const watchdog = new Watchdog({ busy: () => toolsInFlight > 0, ...(fastWatch ? { noReplyAfter: 3, holdOnAfter: 3, giveUpAfter: 4 } : {}) })
+let claudeStepAt = 0   // when Claude's own tools (search, shell, subagents) last moved
+const watchdog = new Watchdog({ file: join(STATE_DIR, 'owed.json'), busy: () => toolsInFlight > 0 || confirmWaiters.size > 0 || followups.list().some(f => f.tied && f.due > Date.now()) || approvals.pending().length > 0 || Date.now() - claudeStepAt < 25_000, ...(fastWatch ? { noReplyAfter: 3, holdOnAfter: 3, giveUpAfter: 4 } : {}) })
+/** Delivers queued replies; anything that cannot be sent goes back in the queue. */
+function flushOutbox(ws: ServerWebSocket<unknown>) {
+  const items = outbox.take()
+  if (!items.length) return
+  if (ws.readyState !== 1) { for (const it of items) outbox.add(it); return }
+  // Several missed replies are spoken as one, so you are not read a stack of old answers back to back.
+  const texts = items.map(i => { try { return String((JSON.parse(i) as { text?: string }).text ?? '') } catch { return '' } }).filter(Boolean)
+  const text = texts.length > 1 ? `While you were away: ${texts.join(' ')}`.slice(0, 600) : texts[0] ?? ''
+  if (text) ws.send(JSON.stringify({ type: 'reply', id: nextId(), text }))
+}
 /** Speaks to the user without Claude: used when something is taking long or went wrong. */
-function sayToUser(text: string) { void sendReply(text, [], lastClaudeId, 'claude') }
+function sayToUser(text: string) { brains.answered('claude', text); void sendReply(text, [], lastClaudeId, 'claude') }
 /** Wakes Claude with a note that is not from the user. */
 function wakeClaude(text: string, source: string) {
   const id = nextId()
-  lastClaudeId = id
+  if (!askWaiter) lastClaudeId = id   // a Siri/watch question still waiting must keep its own answer id
   claudeBusy = true
   lastDeliverAt = Date.now()
   void mcp.notification({
@@ -406,11 +417,13 @@ const mcp = new Server(
       '- Note spatial relationships: "to the left of", "behind the", "on top of".',
       '- Be conversational — the user is wearing glasses or holding a phone, speak naturally.',
       '',
+      'CAMERA: when the user asks for a photo or video, call the camera tool (glasses, phone, mac, home). Never say you have no camera or recording tool.',
+      '',
       'READING AND FILING WHAT THE USER SEES: when they ask you to read, log, file or remember something in front of them (a label, a rack, a whiteboard, a receipt, a serial number):',
       '  take a glasses photo with the camera tool if there is no fresh image, read every visible word exactly, then file it: facts, numbers and where-things-are with the staging tool (op add, one short line, kind fact or number);',
       '  to-dos with phone_action (a reminder); thoughts and ideas with save_capture. Then confirm in one short sentence. Never file passwords, codes, card or account numbers you can see.',
       '',
-      'NEVER GO QUIET: if you tell the user to hold on, that you will check, or that you will report back, you owe them an answer. Call the followup tool first (for example 60 seconds), do the work, then call reply with the result. You can always come back on your own that way; never say you cannot. A [System note] or [Follow-up] message is from this server, not the user: act on it by replying to the user.',
+      'NEVER GO QUIET: if you tell the user to hold on, that you will check, or that you will report back, you owe them an answer. Say the short hold-on first, then call the followup tool (for example 60 seconds), do the work, then call reply with the result (answering cancels a short follow-up). You can always come back on your own that way; never say you cannot. A [System note] or [Follow-up] message is from this server, not the user: act on it by replying to the user.',
       'If a camera, ambient or other phone tool says the app is out of date or the phone is not connected, tell the user that in one sentence. Do not retry it.',
       '',
       'Reply ONLY through the reply tool — your transcript output never reaches the iOS app.',
@@ -443,11 +456,11 @@ const approvals = new Approvals({
 const confirmWaiters = new Map<string, (allowed: boolean) => void>()
 const confirms = new Approvals({ verdict: (id, behavior) => { confirmWaiters.get(id)?.(behavior === 'allow') }, changed: onApprovalChange })
 /** A short spoken status that is not Claude's answer: no history row, no watchdog effect. */
-const status = (text: string) => { if (clients.size > 0) broadcast({ type: 'reply', id: nextId(), text }) }
+const status = (text: string) => { if (clients.size > 0) broadcast({ type: 'reply', id: nextId(), text, status: true }) }
 const askConfirm = (title: string, tool = 'ava_personal', description = '') => new Promise<boolean>(res => {
-  if (tool !== 'ava_personal') status('Waiting for your okay on the phone or watch.')
+  if (tool !== 'ava_personal') status(`${(description || title).replace(/^Ava wants to /, 'Ava wants to ').slice(0, 140).replace(/[.?!]+$/, '')}. Say approve, or tap your phone or watch.`)
   const id = Array.from({ length: 8 }, () => 'abcdefghijkmnopqrstuvwxyz'[Math.floor(Math.random() * 25)]).join('')
-  const t = setTimeout(() => { confirmWaiters.delete(id); confirms.cancel(id); res(false) }, 45_000)
+  const t = setTimeout(() => { confirmWaiters.delete(id); confirms.cancel(id); res(false) }, 90_000)
   confirmWaiters.set(id, ok => { clearTimeout(t); confirmWaiters.delete(id); res(ok) })
   confirms.add({ request_id: id, tool_name: tool, description: description || `Ava wants to say "${title.slice(0, 60)}" aloud`, input_preview: '' })
 })
@@ -479,9 +492,10 @@ const ambient = new Ambient({
   // An automatic glance never interrupts: it is dropped while a real request is being answered or just came in.
   deliver: (path, text) => {
     if (claudeBusy && Date.now() - lastDeliverAt < 120_000) return false
+    if (watchdog.owed || toolsInFlight > 0) return false   // a real request is still being worked on
     if (pendingHeard && Date.now() - pendingHeard.ts < 20_000) return false
     const id = nextId()
-    lastClaudeId = id
+    if (!askWaiter) lastClaudeId = id
     lastImagePath = path; lastImageAt = Date.now()
     void mcp.notification({
       method: 'notifications/claude/channel',
@@ -666,6 +680,7 @@ const listTools = () => ({
         properties: {
           op: { type: 'string', enum: ['add', 'list', 'cancel'], description: 'Default add' },
           seconds: { type: 'number', description: 'How long until you are woken, 10 to 86400' },
+          keep: { type: 'boolean', description: 'A short follow-up (5 minutes or less) is dropped when you answer the question it was set for. Pass true for a reminder that must still fire.' },
           note: { type: 'string', description: 'What to check or tell the user when you are woken, with enough detail to act without this conversation' },
         },
       },
@@ -677,8 +692,8 @@ const toolNames = () => listTools().tools.map((t: { name: string }) => t.name)
 
 /** Why a phone-side feature cannot work right now, or '' when it can. Checked before anyone is asked to approve anything. */
 function phoneGap(feature: string): string {
-  if (clients.size === 0) return 'no phone is connected right now, so ask the user to open the VisionClaude app and try again.'
-  if (!phoneHas(feature)) return `the VisionClaude app on the phone is out of date and cannot do this (no ${feature} support). It needs the new build installed from the Mac. Tell the user that; do not retry.`
+  if (clients.size === 0) return 'the phone is not connected. Say so in one sentence.'
+  if (!phoneHas(feature)) return `the phone app is out of date (no ${feature} support) and needs the new build from the Mac. Say so in one sentence; do not retry.`
   return ''
 }
 
@@ -691,7 +706,9 @@ function scheduleContextNote(force = false) {
     contextTimer = null
     const feats = new Set<string>(); let version = ''
     for (const c of clientFeatures.values()) { c.features.forEach(f => feats.add(f)); version = version || c.version }
-    const facts = { tools: toolNames(), phoneFeatures: [...feats], phoneVersion: version || undefined }
+    let session = ''
+    try { session = readFileSync(join(STATE_DIR, 'claude-session-id'), 'utf8').trim() } catch {}
+    const facts = { tools: toolNames(), phoneFeatures: [...feats], phoneVersion: version || undefined, session }
     const sig = contextSignature(facts)
     let last = ''
     try { last = readFileSync(CONTEXT_SIG_FILE, 'utf8').trim() } catch {}
@@ -714,7 +731,7 @@ setInterval(() => {
   for (const f of followups.due()) {
     log(`⏰ follow-up due: ${f.note.slice(0, 60)}`)
     wakeClaude(`[Follow-up you scheduled, not from the user] ${f.note}\nReport to the user now with the reply tool. If you cannot finish, tell them plainly where it stands.`, 'followup')
-    watchdog.heard(f.note)
+    if (!watchdog.owed) watchdog.heard(f.note)
   }
 }, 5000)
 
@@ -734,6 +751,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         claudeBusy = false
         brains.answered('claude', text)
         watchdog.replied(text)
+        if (!promisesMore(text) && !/\b(still|working on|taking|back in|remind|another)\b/i.test(text)) { const n = followups.cancelTied(); if (n) log(`⏰ ${n} follow-up(s) cancelled: the question was answered`) }
         const sent = await sendReply(text, (args.files as string[] | undefined) ?? [], lastClaudeId, 'claude')
         return { content: [{ type: 'text', text: sent }] }
       }
@@ -768,7 +786,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         if (/\b(unlock|disarm|deactivate (?:the )?alarm|disable (?:the )?alarm)\b/i.test(say)) return { content: [{ type: 'text', text: 'Not done: unlocking and disarming can only be done by the user directly.' }] }
         if (clients.size === 0) throw new Error('no phone is connected right now')
         if (/\b(lock|door|garage|gate|alarm|arm|open|close|camera|window)\b/i.test(say) && !(await askConfirm('Control the home?', 'ava_home', `Ava wants to tell Home Assistant: "${say}"`))) {
-          return { content: [{ type: 'text', text: 'Not done: the user did not approve it on their phone or watch.' }] }
+          return { content: [{ type: 'text', text: 'Not done: no approval came from the phone or watch (declined or not answered in time). Tell the user and offer to try again.' }] }
         }
         const id = nextId()
         const result = pendingActions.wait(id, 15_000)
@@ -793,7 +811,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         if (op === 'promote') {
           const item = staging.find(String(args.id ?? ''))
           if (!item || item.status !== 'pending') return { content: [{ type: 'text', text: 'Not done: no waiting item has that id.' }] }
-          if (!(await askConfirm('Save to your vault?', 'ava_staging', `Ava wants to save this to your real vault: "${item.text.slice(0, 120)}"`))) return { content: [{ type: 'text', text: 'Not done: the user did not approve it on their phone or watch.' }] }
+          if (!(await askConfirm('Save to your vault?', 'ava_staging', `Ava wants to save this to your real vault: "${item.text.slice(0, 120)}"`))) return { content: [{ type: 'text', text: 'Not done: no approval came from the phone or watch (declined or not answered in time). Tell the user and offer to try again.' }] }
           return { content: [{ type: 'text', text: await staging.decide(item.id, 'promote', 'assistant') }] }
         }
         throw new Error('op must be add, list, promote, dismiss or find_sealed')
@@ -813,7 +831,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
       case 'followup': {
         if (String(args.op ?? 'add') === 'list') return { content: [{ type: 'text', text: followups.list().map(f => `${f.id} in ${Math.max(0, Math.round((f.due - Date.now()) / 1000))}s: ${f.note}`).join('\n') || 'no follow-ups waiting' }] }
         if (String(args.op) === 'cancel') return { content: [{ type: 'text', text: `cancelled ${followups.cancelAll()} follow-up(s)` }] }
-        const f = followups.add(Number(args.seconds), String(args.note ?? ''))
+        const f = followups.add(Number(args.seconds), String(args.note ?? ''), Number(args.seconds) <= 300 && args.keep !== true)
         log(`⏰ follow-up set for ${Math.round((f.due - Date.now()) / 1000)} s: ${f.note.slice(0, 60)}`)
         return { content: [{ type: 'text', text: `ok: you will be woken in about ${Math.round((f.due - Date.now()) / 1000)} seconds with that note. Then reply to the user with the result.` }] }
       }
@@ -937,7 +955,7 @@ const brains = new Brains({
   step: (id, step) => broadcast({ type: 'step', id, kind: step.kind, title: step.title, detail: step.detail }),
   log: s => log(s),
 })
-new ClaudeActivity(STATE_DIR, () => claudeBusy && !!lastClaudeId, step => broadcast({ type: 'step', id: lastClaudeId, kind: step.kind, title: step.title, detail: step.detail })).start()
+new ClaudeActivity(STATE_DIR, () => claudeBusy && !!lastClaudeId, step => { claudeStepAt = Date.now(); broadcast({ type: 'step', id: lastClaudeId, kind: step.kind, title: step.title, detail: step.detail }) }).start()
 
 // Claude's model and effort are launch options (always-on/run-mac.sh reads this file), so a
 // change means restarting the session. Typing /model into it would change the Mac's default
@@ -996,7 +1014,7 @@ function deliver(
   lastClaudeId = id
   claudeBusy = true
   lastDeliverAt = Date.now()
-  if (text && source !== 'siri') watchdog.heard(text)
+  if (text && source !== 'siri' && !text.startsWith('[Received from ')) watchdog.heard(text)
   const listing = files.length
     ? `\n[Attached by the user, open them by path: ${files.map(f => `"${f.name}" at ${f.path}`).join('; ')}]`
     : ''
@@ -1121,7 +1139,7 @@ Bun.serve({
         const form = await req.formData()
         const id = String(form.get('id') ?? nextId())
         const text = String(form.get('text') ?? '')
-        const source = (String(form.get('source') ?? 'iphone')) as 'iphone' | 'rayban'
+        const source = String(form.get('source') ?? 'iphone') === 'rayban' ? 'rayban' : 'iphone'
         const incoming = [...form.getAll('image'), ...form.getAll('file')].filter((f): f is File => f instanceof File && f.size > 0)
         if (incoming.length > MAX_FILES) return Response.json({ error: `at most ${MAX_FILES} files per message` }, { status: 400 })
         if (incoming.some(f => f.size > MAX_FILE_BYTES)) return Response.json({ error: `a file is over ${MAX_FILE_BYTES / 1_000_000} MB` }, { status: 413 })
@@ -1214,7 +1232,7 @@ Bun.serve({
       return (async () => {
         const body = await req.json() as { text?: string; source?: string; id?: string }
         const id = body.id ?? nextId()
-        const source = (body.source ?? 'iphone') as 'iphone' | 'rayban'
+        const source = body.source === 'rayban' ? 'rayban' : 'iphone'
         const text = body.text ?? ''
         deliver(id, text, source)
         logActivity({ ts: new Date().toISOString(), direction: 'in', source, text: text.slice(0, 100) })
@@ -1483,15 +1501,15 @@ Bun.serve({
   },
 
   websocket: {
-    // The phone pings every 25 s; a socket silent for 5 minutes is dead.
-    idleTimeout: 300,
+    // The phone pings every 25 s; a socket silent for a minute is dead (a phone that left Wi-Fi never says goodbye, and replies sent to it vanish).
+    idleTimeout: 60,
     sendPings: true,
     open: ws => {
       clients.add(ws)
       log(`📱 client connected (${clients.size} total)`)
       ws.send(JSON.stringify({ type: 'status', status: 'connected' }))
       // Older app builds never say hello: hand them what they missed shortly after they connect.
-      setTimeout(() => { if (ws.readyState === 1) for (const queued of outbox.take()) ws.send(queued) }, 2500)
+      setTimeout(() => flushOutbox(ws), 2500)
     },
     close: ws => {
       clients.delete(ws)
@@ -1516,7 +1534,8 @@ Bun.serve({
           const features = new Set(Array.isArray(m.features) ? m.features.map(f => String(f).slice(0, 30)).slice(0, 40) : [])
           clientFeatures.set(ws, { features, version: String(m.version ?? '').slice(0, 20) })
           log(`📱 app says hello: version ${String(m.version ?? '?').slice(0, 20)}, features ${[...features].join(',') || 'none'}`)
-          for (const queued of outbox.take()) if (ws.readyState === 1) ws.send(queued)
+          flushOutbox(ws)
+          if (watchdog.restored) { const lost = watchdog.restored; watchdog.restored = ''; log('⏳ telling the user what a restart lost'); sayToUser(`I restarted and lost your last request: ${lost}. Please say it again.`) }
           scheduleContextNote()
           return
         }
@@ -1530,7 +1549,7 @@ Bun.serve({
           return
         }
         const id = msg.id ?? nextId()
-        const source = (msg.source ?? 'iphone') as 'iphone' | 'rayban'
+        const source = msg.source === 'rayban' ? 'rayban' : 'iphone'
 
         // If image is included as base64, save to disk
         let image: { path: string; name: string } | undefined
